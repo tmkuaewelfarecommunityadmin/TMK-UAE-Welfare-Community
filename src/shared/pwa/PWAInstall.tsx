@@ -64,10 +64,12 @@ export const PWAInstallButton: React.FC<{ label?: string }> = ({ label = 'Instal
       <button
         type="button"
         onClick={install}
-        className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-emerald-700 bg-emerald-800 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-emerald-900 whitespace-nowrap shrink-0"
+        title={label}
+        aria-label={label}
+        className="inline-flex h-[40px] items-center justify-center gap-2 rounded-lg border border-emerald-700 bg-emerald-800 px-2.5 text-xs font-medium text-white transition hover:bg-emerald-900 whitespace-nowrap shrink-0 sm:px-3"
       >
-        <Download className="h-3.5 w-3.5" />
-        <span>{label}</span>
+        <Download className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+        <span className="hidden sm:inline">{label}</span>
       </button>
     );
   }
@@ -78,10 +80,12 @@ export const PWAInstallButton: React.FC<{ label?: string }> = ({ label = 'Instal
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+          title={label}
+          aria-label={label}
+          className="inline-flex h-[40px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 whitespace-nowrap shrink-0 sm:px-3 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
         >
-          <Download className="h-3.5 w-3.5" />
-          <span>{label}</span>
+          <Download className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+          <span className="hidden sm:inline">{label}</span>
         </button>
 
         {showIOSGuide && (

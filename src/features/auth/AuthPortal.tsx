@@ -291,25 +291,25 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="min-h-screen w-full overflow-x-clip bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       {/* 3-Zone Top Bar Contract */}
       <header className="border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-8 px-4 py-3.5 sm:px-6">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3.5 sm:gap-6 sm:px-6 lg:gap-8">
           <a
             href="/"
-            className="flex items-center gap-2.5 font-display text-lg font-bold tracking-tight text-emerald-900 whitespace-nowrap shrink-0 dark:text-emerald-400"
+            className="flex min-w-0 items-center gap-2 font-display text-base font-bold tracking-tight text-emerald-900 sm:gap-2.5 sm:text-lg dark:text-emerald-400"
           >
             {siteConfig?.logoDataUrl && (
               <img
                 src={siteConfig.logoDataUrl}
                 alt={appTitle}
-                className="h-8 w-8 rounded-lg border border-slate-200 object-contain bg-white p-0.5 dark:border-slate-700"
+                className="h-8 w-8 shrink-0 rounded-lg border border-slate-200 object-contain bg-white p-0.5 dark:border-slate-700"
               />
             )}
-            <span>{appTitle}</span>
+            <span className="truncate">{appTitle}</span>
           </a>
 
-          <nav className="hidden items-center gap-6 text-sm font-medium text-slate-600 md:flex dark:text-slate-300">
+          <nav className="hidden items-center gap-6 text-sm font-medium text-slate-600 lg:flex dark:text-slate-300">
             <button
               type="button"
               onClick={() => setSection('overview')}
@@ -349,13 +349,13 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
             </button>
           </nav>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 sm:gap-2.5">
             <button
               type="button"
               onClick={onToggleLang}
               title={t.languageLabel}
               aria-label={t.languageLabel}
-              className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 md:hidden dark:border-slate-700 dark:text-slate-200"
+              className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 lg:hidden dark:border-slate-700 dark:text-slate-200"
             >
               <Globe className="h-3.5 w-3.5" />
               <span>{lang === 'en' ? 'த' : 'EN'}</span>
@@ -386,14 +386,14 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           </div>
         </div>
 
-        {/* Mobile Quick Switcher */}
-        <div className="flex border-t border-slate-200 px-4 md:hidden dark:border-slate-800">
+        {/* Mobile & Tablet Quick Switcher */}
+        <div className="flex border-t border-slate-200 px-2 lg:hidden dark:border-slate-800">
           {(['overview', 'assistance', 'track'] as const).map((tab) => (
             <button
               key={tab}
               type="button"
               onClick={() => setSection(tab)}
-              className={`flex-1 py-2.5 text-xs font-medium whitespace-nowrap ${
+              className={`min-w-0 flex-1 truncate px-2 py-2.5 text-center text-xs font-medium ${
                 section === tab
                   ? 'border-b-2 border-emerald-800 text-emerald-900 dark:border-emerald-400 dark:text-emerald-400'
                   : 'text-slate-600 dark:text-slate-400'
@@ -422,16 +422,16 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
             )}
 
             {/* Editorial Overview */}
-            <div>
+            <div className="min-w-0">
               {heroBadge && (
-                <p className="text-xs font-medium text-emerald-800 dark:text-emerald-400">
+                <p className="break-words text-xs font-medium text-emerald-800 dark:text-emerald-400">
                   {heroBadge}
                 </p>
               )}
-              <h1 className="mt-2 max-w-2xl font-display text-3xl font-bold tracking-tight text-slate-900 [text-wrap:balance] sm:text-5xl dark:text-white">
+              <h1 className="mt-2 max-w-2xl break-words font-display text-3xl font-bold tracking-tight text-slate-900 [text-wrap:balance] sm:text-5xl dark:text-white">
                 {appTitle}
               </h1>
-              <p className="mt-3 max-w-2xl text-base leading-relaxed text-slate-600 dark:text-slate-300">
+              <p className="mt-3 max-w-2xl break-words text-base leading-relaxed text-slate-600 dark:text-slate-300">
                 {heroSubtitle}
               </p>
             </div>
@@ -514,7 +514,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
             {highlights.length > 0 && (
               <div className="grid grid-cols-1 gap-6 border-t border-slate-200 pt-7 sm:grid-cols-2 dark:border-slate-800">
                 {highlights.map((item, idx) => (
-                  <div key={item.id}>
+                  <div key={item.id} className="min-w-0 break-words">
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
                       {String(idx + 1).padStart(2, '0')}.{' '}
                       {lang === 'ta' ? item.titleTa || item.titleEn : item.titleEn}
@@ -643,10 +643,10 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                       {pubReceipt.requestNumber}
                     </div>
                   </div>
-                  <div className="flex items-center justify-between rounded-lg border border-emerald-200 bg-white p-3 dark:border-emerald-800 dark:bg-slate-900">
-                    <div>
+                  <div className="flex min-w-0 items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-white p-3 dark:border-emerald-800 dark:bg-slate-900">
+                    <div className="min-w-0">
                       <div className="text-xs text-slate-500">Private Tracking Token</div>
-                      <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900 dark:text-white">
+                      <div className="mt-0.5 break-all font-mono text-sm font-semibold text-slate-900 dark:text-white">
                         {pubReceipt.trackingToken}
                       </div>
                     </div>
@@ -851,7 +851,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   {t.attachment}
                 </label>
-                <label className="mt-1 flex cursor-pointer items-center gap-2 rounded-lg border border-dashed border-slate-300 px-3 py-2.5 text-xs text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800">
+                <label className="mt-1 flex min-w-0 cursor-pointer items-center gap-2 overflow-hidden rounded-lg border border-dashed border-slate-300 px-3 py-2.5 text-xs text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800">
                   <Upload className="h-4 w-4 shrink-0" />
                   <span className="truncate">
                     {reqAttachment ? reqAttachment.fileName : 'Choose proof document...'}
