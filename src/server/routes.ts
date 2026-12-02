@@ -147,6 +147,23 @@ export function createApiRouter(): express.Router {
     res.json({ ok: true });
   });
 
+  router.get('/health/ready', async (_req, res) => {
+    try {
+      await db.execute(sql`SELECT 1`);
+      res.json({
+        ok: true,
+        db: 'connected',
+        env: process.env.APP_ENV || process.env.NODE_ENV || 'development',
+      });
+    } catch (error) {
+      console.error('Database readiness check failed:', error);
+      res.status(503).json({
+        ok: false,
+        db: 'disconnected',
+      });
+    }
+  });
+
   // ============================================================================
   // 1. AUTHENTICATION & PASSWORD LIFECYCLE
   // ============================================================================
