@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowRightLeft, Plus, RotateCcw } from 'lucide-react';
 import { apiFetch } from '../../shared/api/client';
+import { SsoRequiredBanner } from '../../shared/components/SsoRequiredBanner';
 import { StatusText, formatMoney } from '../../shared/components/StatusText';
 import type { Language } from '../../shared/i18n/translations';
 import { translations } from '../../shared/i18n/translations';
@@ -63,7 +64,9 @@ interface SettlementData {
 
 export const TreasuryView: React.FC<{ user: UserSession; lang: Language }> = ({ user, lang }) => {
   const t = translations[lang];
-  const canTransact = user.roles.some((r) => r === 'treasurer' || r === 'admin');
+  const isSso = user.authMethod === 'sso';
+  const hasTreasuryWriteRole = user.roles.some((r) => r === 'treasurer' || r === 'admin');
+  const canTransact = hasTreasuryWriteRole && isSso;
   const [subTab, setSubTab] = useState<'ledger' | 'settlement'>('ledger');
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [transactions, setTransactions] = useState<TransactionRow[]>([]);
@@ -290,6 +293,8 @@ export const TreasuryView: React.FC<{ user: UserSession; lang: Language }> = ({ 
           )}
         </div>
       </div>
+
+      {hasTreasuryWriteRole && !isSso && <SsoRequiredBanner lang={lang} />}
 
       {notice && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">

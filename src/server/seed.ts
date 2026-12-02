@@ -38,6 +38,7 @@ export const DEFAULT_SITE_SETTINGS: {
   heroSubtitleTa: string;
   highlights: LandingHighlight[];
   sliderPhotos: LandingSlidePhoto[];
+  maxPublicAssistanceInr: number;
 } = {
   id: 'default',
   appTitleEn: 'Village Welfare Fund',
@@ -49,6 +50,7 @@ export const DEFAULT_SITE_SETTINGS: {
     'Transparent community contributions, committee-reviewed welfare assistance, and dual-currency treasury governance.',
   heroSubtitleTa:
     'சமூக சந்தா, குழு ஒப்புதலுடன் கூடிய நலத்திட்ட உதவி மற்றும் இரு நாணய கருவூல மேலாண்மை.',
+  maxPublicAssistanceInr: 25000,
   highlights: [
     {
       id: 'h-1',

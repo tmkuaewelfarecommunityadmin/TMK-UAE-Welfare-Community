@@ -6,7 +6,8 @@ import {
   ChevronRight,
   Copy,
   Globe,
-  KeyRound,
+  HandHeart,
+  LogIn,
   Search,
   ShieldCheck,
   Upload,
@@ -59,7 +60,6 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const [familyNameEn, setFamilyNameEn] = useState('');
   const [streetEn, setStreetEn] = useState('');
   const [reqAmount, setReqAmount] = useState('');
-  const [reqCurrency, setReqCurrency] = useState<'INR' | 'AED'>('INR');
   const [reqType, setReqType] = useState<'normal' | 'emergency'>('normal');
   const [reasonOptions, setReasonOptions] = useState<
     Array<{ id: string; nameEn: string; nameTa: string; status: string }>
@@ -71,11 +71,6 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     mimeType: string;
     fileDataBase64: string;
   } | null>(null);
-  const [captchaSeed, setCaptchaSeed] = useState(() => ({
-    a: Math.floor(Math.random() * 8) + 2,
-    b: Math.floor(Math.random() * 8) + 2,
-  }));
-  const [captchaInput, setCaptchaInput] = useState('');
   const [pubBusy, setPubBusy] = useState(false);
   const [pubError, setPubError] = useState<string | null>(null);
   const [pubReceipt, setPubReceipt] = useState<{
@@ -101,6 +96,11 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   } | null>(null);
 
   const displayedAuthError = useMemo(() => authError || externalError, [authError, externalError]);
+
+  const maxPublicAssistanceInr = useMemo(() => {
+    const val = Number(siteConfig?.maxPublicAssistanceInr);
+    return Number.isFinite(val) && val > 0 ? Math.floor(val) : 25000;
+  }, [siteConfig]);
 
   const slides = useMemo(() => siteConfig?.sliderPhotos || [], [siteConfig]);
   const highlights = useMemo(() => siteConfig?.highlights || [], [siteConfig]);
@@ -218,6 +218,15 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const handlePublicAssistanceSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setPubError(null);
+    const parsedAmount = Number(reqAmount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0 || parsedAmount >= maxPublicAssistanceInr) {
+      setPubError(
+        lang === 'ta'
+          ? `கோரப்படும் தொகை ${maxPublicAssistanceInr.toLocaleString('en-IN')} INR-க்கு குறைவாக இருக்க வேண்டும்.`
+          : `Requested amount must be less than ${maxPublicAssistanceInr.toLocaleString('en-IN')} INR.`
+      );
+      return;
+    }
     setPubBusy(true);
     try {
       const res = await apiFetch<{
@@ -234,15 +243,12 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           beneficiaryNameTa: benNameTa,
           familyNameEn,
           streetEn,
-          requestedAmount: Number(reqAmount),
-          currencyCode: reqCurrency,
+          requestedAmount: parsedAmount,
+          currencyCode: 'INR',
           requestType: reqType,
           reasonId: reqReasonId,
           reason: reqReason,
           attachment: reqAttachment,
-          captchaA: captchaSeed.a,
-          captchaB: captchaSeed.b,
-          captchaAnswer: Number(captchaInput),
         }),
       });
       setPubReceipt(res);
@@ -258,11 +264,6 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       setReqReasonId('');
       setReqReason('');
       setReqAttachment(null);
-      setCaptchaInput('');
-      setCaptchaSeed({
-        a: Math.floor(Math.random() * 8) + 2,
-        b: Math.floor(Math.random() * 8) + 2,
-      });
     } catch (err: any) {
       setPubError(err.message || 'Failed to submit request.');
     } finally {
@@ -363,21 +364,24 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
             <button
               type="button"
               onClick={() => setSection('assistance')}
-              className={`hidden min-h-[40px] items-center rounded-lg border px-3.5 py-2 text-xs font-medium transition sm:inline-flex whitespace-nowrap shrink-0 ${
+              aria-label={t.publicAssistance}
+              title={t.publicAssistance}
+              className={`hidden h-[40px] w-[40px] items-center justify-center rounded-lg border transition sm:inline-flex shrink-0 ${
                 section === 'assistance'
                   ? 'border-emerald-800 bg-emerald-50 text-emerald-900 dark:border-emerald-500 dark:bg-emerald-950/60 dark:text-emerald-300'
                   : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700'
               }`}
             >
-              {t.publicAssistance}
+              <HandHeart className="h-4 w-4" />
             </button>
             <button
               type="button"
               onClick={() => setSection('signin')}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-emerald-800 px-4 py-2 text-xs font-medium text-white transition hover:bg-emerald-900 whitespace-nowrap shrink-0"
+              aria-label={t.signIn}
+              title={t.signIn}
+              className="inline-flex h-[40px] w-[40px] items-center justify-center rounded-lg bg-emerald-800 text-white transition hover:bg-emerald-900 shrink-0"
             >
-              <KeyRound className="h-3.5 w-3.5" />
-              <span>{t.signIn}</span>
+              <LogIn className="h-4 w-4" />
             </button>
           </div>
         </div>
@@ -607,7 +611,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   disabled={authBusy}
                   className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-emerald-800 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-emerald-900 disabled:opacity-60"
                 >
-                  <KeyRound className="h-4 w-4" />
+                  <LogIn className="h-4 w-4" />
                   <span>{authBusy ? t.loading : t.loginWithUsername}</span>
                 </button>
               </form>
@@ -750,15 +754,21 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    {t.amount} *
+                    {t.amount} (INR) *
                   </label>
                   <input
                     type="number"
                     min="1"
+                    max={maxPublicAssistanceInr > 1 ? Number((maxPublicAssistanceInr - 0.01).toFixed(2)) : 1}
                     step="0.01"
                     required
                     value={reqAmount}
                     onChange={(e) => setReqAmount(e.target.value)}
+                    placeholder={
+                      lang === 'ta'
+                        ? `தொகை (< ₹${maxPublicAssistanceInr.toLocaleString('en-IN')})`
+                        : `Enter amount (< ${maxPublicAssistanceInr.toLocaleString('en-IN')} INR)`
+                    }
                     className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
                   />
                 </div>
@@ -766,14 +776,12 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                     {t.currency}
                   </label>
-                  <select
-                    value={reqCurrency}
-                    onChange={(e) => setReqCurrency(e.target.value as 'INR' | 'AED')}
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
-                  >
-                    <option value="INR">INR (Indian Rupee)</option>
-                    <option value="AED">AED (UAE Dirham)</option>
-                  </select>
+                  <input
+                    type="text"
+                    readOnly
+                    value="INR (Indian Rupee)"
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  />
                 </div>
               </div>
 
@@ -839,38 +847,22 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    {t.attachment}
-                  </label>
-                  <label className="mt-1 flex cursor-pointer items-center gap-2 rounded-lg border border-dashed border-slate-300 px-3 py-2.5 text-xs text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800">
-                    <Upload className="h-4 w-4 shrink-0" />
-                    <span className="truncate">
-                      {reqAttachment ? reqAttachment.fileName : 'Choose proof document...'}
-                    </span>
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp,application/pdf"
-                      onChange={handleAttachmentChange}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    {t.mathCheck}: What is {captchaSeed.a} + {captchaSeed.b}? *
-                  </label>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {t.attachment}
+                </label>
+                <label className="mt-1 flex cursor-pointer items-center gap-2 rounded-lg border border-dashed border-slate-300 px-3 py-2.5 text-xs text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800">
+                  <Upload className="h-4 w-4 shrink-0" />
+                  <span className="truncate">
+                    {reqAttachment ? reqAttachment.fileName : 'Choose proof document...'}
+                  </span>
                   <input
-                    type="number"
-                    required
-                    value={captchaInput}
-                    onChange={(e) => setCaptchaInput(e.target.value)}
-                    placeholder="Enter sum"
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,application/pdf"
+                    onChange={handleAttachmentChange}
+                    className="hidden"
                   />
-                </div>
+                </label>
               </div>
 
               <div className="flex justify-end pt-2">

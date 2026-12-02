@@ -20,10 +20,17 @@ import {
   paymentSubmissions,
   roles,
   siteSettings,
+  streets,
   userAccounts,
 } from '../db/schema.ts';
 import { recordAudit } from './audit.ts';
-import { requireAuth, requireRole, type AuthedRequest, type RoleCode } from './auth.ts';
+import {
+  requireAuth,
+  requireRole,
+  requireSsoForPrivileged,
+  type AuthedRequest,
+  type RoleCode,
+} from './auth.ts';
 import {
   checkRateLimit,
   generateRandomToken,
@@ -542,6 +549,7 @@ export function createApiRouter(): express.Router {
     '/admin/site-config',
     requireAuth,
     requireRole('admin'),
+    requireSsoForPrivileged,
     async (req: AuthedRequest, res) => {
       try {
         await ensureReferenceData();
@@ -590,6 +598,20 @@ export function createApiRouter(): express.Router {
           captionTa: String(s?.captionTa || '').trim().slice(0, 220),
         }));
 
+        const rawMaxInr =
+          body.maxPublicAssistanceInr === undefined ||
+          body.maxPublicAssistanceInr === null ||
+          body.maxPublicAssistanceInr === ''
+            ? 25000
+            : Number(body.maxPublicAssistanceInr);
+        if (!Number.isInteger(rawMaxInr) || rawMaxInr < 1 || rawMaxInr > 10000000) {
+          return res.status(400).json({
+            error:
+              'Maximum public assistance limit must be a whole number between 1 and 10,000,000 INR.',
+          });
+        }
+        const maxPublicAssistanceInr = rawMaxInr;
+
         const updated = await db.transaction(async (tx) => {
           const [row] = await tx
             .insert(siteSettings)
@@ -602,6 +624,7 @@ export function createApiRouter(): express.Router {
               heroBadgeTa,
               heroSubtitleEn,
               heroSubtitleTa,
+              maxPublicAssistanceInr,
               highlights,
               sliderPhotos,
               updatedAt: new Date(),
@@ -617,6 +640,7 @@ export function createApiRouter(): express.Router {
                 heroBadgeTa,
                 heroSubtitleEn,
                 heroSubtitleTa,
+                maxPublicAssistanceInr,
                 highlights,
                 sliderPhotos,
                 updatedAt: new Date(),
@@ -637,6 +661,7 @@ export function createApiRouter(): express.Router {
               appTitleEn,
               appTitleTa,
               hasLogo: Boolean(logoDataUrl),
+              maxPublicAssistanceInr,
               slidesCount: sliderPhotos.length,
               highlightsCount: highlights.length,
             },
@@ -682,19 +707,6 @@ export function createApiRouter(): express.Router {
       await ensureReferenceData();
 
       const body = req.body || {};
-      const captchaA = Number(body.captchaA);
-      const captchaB = Number(body.captchaB);
-      const captchaAnswer = Number(body.captchaAnswer);
-      if (
-        !Number.isFinite(captchaA) ||
-        !Number.isFinite(captchaB) ||
-        captchaA < 1 ||
-        captchaB < 1 ||
-        captchaA + captchaB !== captchaAnswer
-      ) {
-        return res.status(400).json({ error: 'Verification math answer is incorrect.' });
-      }
-
       const publicRequesterName = String(body.publicRequesterName || '').trim();
       const publicRequesterPhone = String(body.publicRequesterPhone || '').trim();
       const beneficiaryNameEn = String(body.beneficiaryNameEn || '').trim();
@@ -706,8 +718,26 @@ export function createApiRouter(): express.Router {
       const rawReasonId = typeof body.reasonId === 'string' ? body.reasonId.trim() : '';
       const rawReasonText = String(body.reason || '').trim();
       const requestType = body.requestType === 'emergency' ? 'emergency' : 'normal';
-      const currencyCode = isValidCurrency(body.currencyCode) ? body.currencyCode : 'INR';
+      if (
+        body.currencyCode !== undefined &&
+        String(body.currencyCode).trim().toUpperCase() !== 'INR'
+      ) {
+        return res.status(400).json({
+          error: 'Public assistance requests are accepted in INR only.',
+        });
+      }
+      const currencyCode = 'INR';
       const amountNum = Number(body.requestedAmount);
+
+      const [siteRow] = await db
+        .select({ maxPublicAssistanceInr: siteSettings.maxPublicAssistanceInr })
+        .from(siteSettings)
+        .where(eq(siteSettings.id, 'default'))
+        .limit(1);
+      const maxPublicAssistanceInr =
+        siteRow?.maxPublicAssistanceInr && siteRow.maxPublicAssistanceInr > 0
+          ? siteRow.maxPublicAssistanceInr
+          : 25000;
 
       let resolvedReasonId: string | null = null;
       let resolvedReasonText = rawReasonText;
@@ -732,6 +762,11 @@ export function createApiRouter(): express.Router {
       if (!publicRequesterName || !beneficiaryNameEn || !resolvedReasonText || !Number.isFinite(amountNum) || amountNum <= 0) {
         return res.status(400).json({
           error: 'Requester name, beneficiary name, positive amount, and reason are required.',
+        });
+      }
+      if (amountNum >= maxPublicAssistanceInr) {
+        return res.status(400).json({
+          error: `Requested amount must be less than ${maxPublicAssistanceInr.toLocaleString('en-IN')} INR.`,
         });
       }
 
@@ -948,6 +983,11 @@ export function createApiRouter(): express.Router {
       const trendEnd = `${trendMonths[trendMonths.length - 1]}-${String(trendEndLastDay).padStart(2, '0')}`;
 
       const accountBalances = await getAccountBalances(db, periodRange);
+      const currentAccountBalances = periodRange ? await getAccountBalances(db) : accountBalances;
+
+      const findBal = (rows: typeof accountBalances, code: string) =>
+        rows.find((a) => a.accountCode === code)?.balance ?? '0.00';
+
       const inrAssetAccounts = accountBalances.filter(
         (a) => a.accountType === 'asset' && a.currencyCode === 'INR'
       );
@@ -958,10 +998,20 @@ export function createApiRouter(): express.Router {
       const totalInrMinor = inrAssetAccounts.reduce((acc, a) => acc + toMinorUnits(a.balance), 0);
       const totalAedMinor = aedAssetAccounts.reduce((acc, a) => acc + toMinorUnits(a.balance), 0);
 
-      const [activeMembersCountRow] = await db
-        .select({ count: sql<number>`COUNT(*)::int` })
-        .from(members)
-        .where(eq(members.status, 'active'));
+      const currentInrMinor = currentAccountBalances
+        .filter((a) => a.accountType === 'asset' && a.currencyCode === 'INR')
+        .reduce((acc, a) => acc + toMinorUnits(a.balance), 0);
+      const currentAedMinor = currentAccountBalances
+        .filter((a) => a.accountType === 'asset' && a.currencyCode === 'AED')
+        .reduce((acc, a) => acc + toMinorUnits(a.balance), 0);
+
+      const [memberCountsRow] = await db
+        .select({
+          totalMembers: sql<number>`COUNT(*)::int`,
+          activeMembers: sql<number>`COUNT(*) FILTER (WHERE ${members.status} = 'active')::int`,
+          inactiveMembers: sql<number>`COUNT(*) FILTER (WHERE ${members.status} != 'active')::int`,
+        })
+        .from(members);
 
       const [pendingPaymentsCountRow] = await db
         .select({ count: sql<number>`COUNT(*)::int` })
@@ -976,7 +1026,98 @@ export function createApiRouter(): express.Router {
       const [approvedUnpaidAssistanceRow] = await db
         .select({ count: sql<number>`COUNT(*)::int` })
         .from(assistanceRequests)
-        .where(eq(assistanceRequests.status, 'approved'));
+        .where(inArray(assistanceRequests.status, ['approved', 'ready_for_payout']));
+
+      const periodStartTs = periodRange ? new Date(`${periodRange.startDate}T00:00:00.000Z`) : null;
+      const periodEndTs = periodRange ? new Date(`${periodRange.endDate}T23:59:59.999Z`) : null;
+
+      const [supportStatsRow] = await db
+        .select({
+          received: sql<number>`COUNT(*) FILTER (WHERE ${assistanceRequests.status} != 'cancelled')::int`,
+          pending: sql<number>`COUNT(*) FILTER (WHERE ${assistanceRequests.status} IN ('submitted', 'pending_approval'))::int`,
+          approved: sql<number>`COUNT(*) FILTER (WHERE ${assistanceRequests.status} IN ('approved', 'ready_for_payout', 'paid'))::int`,
+          awaitingPayout: sql<number>`COUNT(*) FILTER (WHERE ${assistanceRequests.status} IN ('approved', 'ready_for_payout'))::int`,
+          paid: sql<number>`COUNT(*) FILTER (WHERE ${assistanceRequests.status} = 'paid')::int`,
+          rejected: sql<number>`COUNT(*) FILTER (WHERE ${assistanceRequests.status} = 'rejected')::int`,
+          cancelled: sql<number>`COUNT(*) FILTER (WHERE ${assistanceRequests.status} = 'cancelled')::int`,
+          emergency: sql<number>`COUNT(*) FILTER (WHERE ${assistanceRequests.status} != 'cancelled' AND ${assistanceRequests.requestType} = 'emergency')::int`,
+          normal: sql<number>`COUNT(*) FILTER (WHERE ${assistanceRequests.status} != 'cancelled' AND ${assistanceRequests.requestType} = 'normal')::int`,
+        })
+        .from(assistanceRequests)
+        .where(
+          periodStartTs && periodEndTs
+            ? and(
+                gte(assistanceRequests.createdAt, periodStartTs),
+                lte(assistanceRequests.createdAt, periodEndTs)
+              )
+            : undefined
+        );
+
+      const [paidInPeriodRow] = await db
+        .select({
+          count: sql<number>`COUNT(*)::int`,
+        })
+        .from(assistanceRequests)
+        .where(
+          periodStartTs && periodEndTs
+            ? and(
+                eq(assistanceRequests.status, 'paid'),
+                gte(assistanceRequests.paidAt, periodStartTs),
+                lte(assistanceRequests.paidAt, periodEndTs)
+              )
+            : eq(assistanceRequests.status, 'paid')
+        );
+
+      const openDuesRows = await db
+        .select({
+          currencyCode: contributionDues.currencyCode,
+          count: sql<number>`COUNT(*)::int`,
+          total: sql<string>`COALESCE(SUM(${contributionDues.dueAmount}), 0)`,
+        })
+        .from(contributionDues)
+        .where(
+          periodRange
+            ? and(
+                inArray(contributionDues.status, ['unpaid', 'partially_paid']),
+                gte(contributionDues.periodStart, periodRange.startDate),
+                lte(contributionDues.periodStart, periodRange.endDate)
+              )
+            : inArray(contributionDues.status, ['unpaid', 'partially_paid'])
+        )
+        .groupBy(contributionDues.currencyCode);
+
+      const openDuesInrRow = openDuesRows.find((r) => r.currencyCode === 'INR');
+      const openDuesAedRow = openDuesRows.find((r) => r.currencyCode === 'AED');
+      const openDuesCount = openDuesRows.reduce((acc, r) => acc + r.count, 0);
+
+      const [uaeSettlementAgg] = await db
+        .select({
+          count: sql<number>`COUNT(*)::int`,
+          totalAed: sql<string>`COALESCE(SUM(${monthlyUaeSettlements.totalAedCollected}), 0)`,
+          totalNetInr: sql<string>`COALESCE(SUM(${monthlyUaeSettlements.netInrAmount}), 0)`,
+        })
+        .from(monthlyUaeSettlements)
+        .where(
+          periodRange
+            ? and(
+                eq(monthlyUaeSettlements.status, 'confirmed'),
+                gte(monthlyUaeSettlements.settlementMonth, periodRange.startDate),
+                lte(monthlyUaeSettlements.settlementMonth, periodRange.endDate)
+              )
+            : eq(monthlyUaeSettlements.status, 'confirmed')
+        );
+
+      const [latestSettlement] = await db
+        .select({
+          settlementMonth: monthlyUaeSettlements.settlementMonth,
+          totalAedCollected: monthlyUaeSettlements.totalAedCollected,
+          netInrAmount: monthlyUaeSettlements.netInrAmount,
+          exchangeRateInrPerAed: monthlyUaeSettlements.exchangeRateInrPerAed,
+        })
+        .from(monthlyUaeSettlements)
+        .where(eq(monthlyUaeSettlements.status, 'confirmed'))
+        .orderBy(desc(monthlyUaeSettlements.settlementMonth))
+        .limit(1);
 
       // Own confirmed contributions (filtered by selected period when yearly/monthly)
       const ownLatestFive = auth.memberId
@@ -1083,6 +1224,10 @@ export function createApiRouter(): express.Router {
         ['admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
       );
 
+      const operationalExpensesMinor =
+        toMinorUnits(findBal(accountBalances, '5030')) +
+        toMinorUnits(findBal(accountBalances, '5040'));
+
       return res.json({
         period,
         year,
@@ -1092,13 +1237,51 @@ export function createApiRouter(): express.Router {
           aedTotal: fromMinorUnits(totalAedMinor),
           accounts: isPrivileged ? accountBalances : [],
         },
+        amountInHand: {
+          inrTotal: fromMinorUnits(currentInrMinor),
+          aedTotal: fromMinorUnits(currentAedMinor),
+          indiaBankInr: findBal(currentAccountBalances, '1010'),
+          indiaCashInr: findBal(currentAccountBalances, '1020'),
+          uaeCollectionAed: findBal(currentAccountBalances, '1030'),
+        },
+        amountReleased: {
+          inrTotal: findBal(accountBalances, '5010'),
+          aedTotal: findBal(accountBalances, '5020'),
+          payoutCount: paidInPeriodRow?.count ?? 0,
+          operationalExpensesInr: fromMinorUnits(operationalExpensesMinor),
+          otherInflowsInr: findBal(accountBalances, '4030'),
+        },
+        supportRequests: {
+          received: supportStatsRow?.received ?? 0,
+          pending: supportStatsRow?.pending ?? 0,
+          approved: supportStatsRow?.approved ?? 0,
+          awaitingPayout: supportStatsRow?.awaitingPayout ?? 0,
+          paid: supportStatsRow?.paid ?? 0,
+          rejected: supportStatsRow?.rejected ?? 0,
+          cancelled: supportStatsRow?.cancelled ?? 0,
+          emergency: supportStatsRow?.emergency ?? 0,
+          normal: supportStatsRow?.normal ?? 0,
+        },
         communitySummary: {
-          activeMembers: activeMembersCountRow?.count ?? 0,
+          activeMembers: memberCountsRow?.activeMembers ?? 0,
+          totalMembers: memberCountsRow?.totalMembers ?? 0,
+          inactiveMembers: memberCountsRow?.inactiveMembers ?? 0,
           pendingPayments: isPrivileged ? (pendingPaymentsCountRow?.count ?? 0) : undefined,
           pendingAssistance: isPrivileged ? (pendingAssistanceCountRow?.count ?? 0) : undefined,
           approvedAwaitingPayout: isPrivileged
             ? (approvedUnpaidAssistanceRow?.count ?? 0)
             : undefined,
+          openDues: {
+            count: openDuesCount,
+            inrTotal: Number(openDuesInrRow?.total ?? 0).toFixed(2),
+            aedTotal: Number(openDuesAedRow?.total ?? 0).toFixed(2),
+          },
+          uaeSettlementSummary: {
+            confirmedCount: uaeSettlementAgg?.count ?? 0,
+            totalAedSettled: Number(uaeSettlementAgg?.totalAed ?? 0).toFixed(2),
+            totalNetInr: Number(uaeSettlementAgg?.totalNetInr ?? 0).toFixed(2),
+            latest: latestSettlement || null,
+          },
           monthlyCollections: periodCollections,
           periodCollections,
           monthlyTrends,
@@ -1172,25 +1355,47 @@ export function createApiRouter(): express.Router {
     '/members',
     requireAuth,
     requireRole('admin', 'committee_member'),
+    requireSsoForPrivileged,
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
         const body = req.body || {};
-        const memberNumber = String(body.memberNumber || '').trim().toUpperCase();
+        const providedMemberNumber = String(body.memberNumber || '').trim().toUpperCase();
         const fullNameEn = String(body.fullNameEn || '').trim();
-        const expectedAmt = Number(body.expectedContributionAmount ?? 0);
         const expectedCurrency = isValidCurrency(body.expectedContributionCurrency)
           ? body.expectedContributionCurrency
           : 'INR';
+        const defaultExpectedAmt = expectedCurrency === 'AED' ? 25 : 500;
+        const expectedAmt =
+          body.expectedContributionAmount !== undefined && body.expectedContributionAmount !== ''
+            ? Number(body.expectedContributionAmount)
+            : defaultExpectedAmt;
         const frequency = body.contributionFrequency === 'yearly' ? 'yearly' : 'monthly';
 
-        if (!memberNumber || !fullNameEn || !Number.isFinite(expectedAmt) || expectedAmt < 0) {
+        if (!fullNameEn || !Number.isFinite(expectedAmt) || expectedAmt < 0) {
           return res.status(400).json({
-            error: 'Member number, English full name, and non-negative expected contribution are required.',
+            error: 'English full name and non-negative expected contribution are required.',
           });
         }
 
         const created = await db.transaction(async (tx) => {
+          let memberNumber = providedMemberNumber;
+          if (!memberNumber) {
+            await tx.execute(sql`SELECT pg_advisory_xact_lock(914201)`);
+            const existingRows = await tx
+              .select({ memberNumber: members.memberNumber })
+              .from(members);
+            let maxSeq = 0;
+            for (const row of existingRows) {
+              const match = /^M-(\d+)$/i.exec(row.memberNumber.trim());
+              if (match) {
+                const seq = Number(match[1]);
+                if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
+              }
+            }
+            memberNumber = `M-${String(maxSeq + 1).padStart(4, '0')}`;
+          }
+
           const [member] = await tx
             .insert(members)
             .values({
@@ -1260,6 +1465,7 @@ export function createApiRouter(): express.Router {
     '/members/:id',
     requireAuth,
     requireRole('admin', 'committee_member'),
+    requireSsoForPrivileged,
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
@@ -1368,6 +1574,7 @@ export function createApiRouter(): express.Router {
     '/members/:id/account',
     requireAuth,
     requireRole('admin'),
+    requireSsoForPrivileged,
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
@@ -1473,6 +1680,7 @@ export function createApiRouter(): express.Router {
     '/members/:id/roles',
     requireAuth,
     requireRole('admin'),
+    requireSsoForPrivileged,
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
@@ -1583,6 +1791,7 @@ export function createApiRouter(): express.Router {
     '/contributions/dues/generate',
     requireAuth,
     requireRole('admin', 'committee_member'),
+    requireSsoForPrivileged,
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
@@ -1739,6 +1948,8 @@ export function createApiRouter(): express.Router {
         (role) => role === 'committee_member' || role === 'admin'
       );
 
+      const isSso = auth.authMethod === 'sso';
+
       const enriched = rows.map((r) => {
         const isActive = r.status === 'pending' || r.status === 'approved';
         const sigKey = `${r.memberId}|${r.paymentDate}|${Number(r.amount).toFixed(2)}|${r.currencyCode}`;
@@ -1753,11 +1964,12 @@ export function createApiRouter(): express.Router {
           ...r,
           isPotentialDuplicate,
           canApprove:
+            isSso &&
             isCommitteeOrAdmin &&
             r.status === 'pending' &&
             r.submittedByUserId !== auth.userAccountId,
           canDeleteDuplicate:
-            isAdmin && ['pending', 'approved', 'rejected'].includes(r.status),
+            isSso && isAdmin && ['pending', 'approved', 'rejected'].includes(r.status),
         };
       });
 
@@ -1810,9 +2022,20 @@ export function createApiRouter(): express.Router {
     try {
       const auth = req.auth!;
       const body = req.body || {};
-      const canRecordForOthers = auth.roles.some((r) =>
-        ['admin', 'committee_member'].includes(r)
-      );
+      const canRecordForOthers =
+        auth.authMethod === 'sso' &&
+        auth.roles.some((r) => ['admin', 'committee_member'].includes(r));
+      if (
+        body.memberId &&
+        String(body.memberId) !== auth.memberId &&
+        auth.authMethod !== 'sso' &&
+        auth.roles.some((r) => ['admin', 'committee_member'].includes(r))
+      ) {
+        return res.status(403).json({
+          error: 'Recording collections for other members requires Google SSO sign-in.',
+          code: 'SSO_REQUIRED',
+        });
+      }
       const targetMemberId =
         canRecordForOthers && body.memberId ? String(body.memberId) : auth.memberId;
 
@@ -1942,6 +2165,7 @@ export function createApiRouter(): express.Router {
     '/contributions/payments/:id/approve',
     requireAuth,
     requireRole('committee_member', 'admin'),
+    requireSsoForPrivileged,
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
@@ -2108,6 +2332,7 @@ export function createApiRouter(): express.Router {
     '/contributions/payments/:id/reject',
     requireAuth,
     requireRole('committee_member', 'admin'),
+    requireSsoForPrivileged,
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
@@ -2170,6 +2395,7 @@ export function createApiRouter(): express.Router {
     '/contributions/payments/:id',
     requireAuth,
     requireRole('admin'),
+    requireSsoForPrivileged,
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
@@ -2465,6 +2691,7 @@ export function createApiRouter(): express.Router {
     '/assistance-reasons',
     requireAuth,
     requireRole('admin'),
+    requireSsoForPrivileged,
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
@@ -2525,6 +2752,7 @@ export function createApiRouter(): express.Router {
     '/assistance-reasons/:id',
     requireAuth,
     requireRole('admin'),
+    requireSsoForPrivileged,
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
@@ -2610,6 +2838,7 @@ export function createApiRouter(): express.Router {
     '/assistance-reasons/:id',
     requireAuth,
     requireRole('admin'),
+    requireSsoForPrivileged,
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
@@ -2775,7 +3004,10 @@ export function createApiRouter(): express.Router {
           ? roundVotes.find((v) => v.committeeMemberId === auth.memberId) || null
           : null;
         const isEligibleVoter = Boolean(
-          auth.memberId && eligibleSet?.has(auth.memberId) && auth.roles.includes('committee_member')
+          auth.authMethod === 'sso' &&
+            auth.memberId &&
+            eligibleSet?.has(auth.memberId) &&
+            auth.roles.includes('committee_member')
         );
 
         const reasonMeta = reqRow.reasonId ? reasonById.get(reqRow.reasonId) : undefined;
@@ -2952,6 +3184,7 @@ export function createApiRouter(): express.Router {
     '/assistance/:id/vote',
     requireAuth,
     requireRole('committee_member'),
+    requireSsoForPrivileged,
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
@@ -3091,6 +3324,7 @@ export function createApiRouter(): express.Router {
     '/assistance/:id/payout',
     requireAuth,
     requireRole('treasurer', 'admin'),
+    requireSsoForPrivileged,
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
@@ -3300,6 +3534,7 @@ export function createApiRouter(): express.Router {
     '/treasury/transactions',
     requireAuth,
     requireRole('treasurer', 'admin'),
+    requireSsoForPrivileged,
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
@@ -3417,6 +3652,7 @@ export function createApiRouter(): express.Router {
     '/treasury/transactions/:id/reverse',
     requireAuth,
     requireRole('treasurer', 'admin'),
+    requireSsoForPrivileged,
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
@@ -3568,6 +3804,7 @@ export function createApiRouter(): express.Router {
     '/treasury/settlements/confirm',
     requireAuth,
     requireRole('treasurer', 'admin'),
+    requireSsoForPrivileged,
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
@@ -3903,6 +4140,252 @@ export function createApiRouter(): express.Router {
       } catch (error) {
         console.error('Audit CSV export failed:', error);
         return res.status(500).json({ error: 'Failed to export audit report.' });
+      }
+    }
+  );
+
+  // ============================================================================
+  // STREETS DIRECTORY (ADMIN-MANAGED BILINGUAL LIST)
+  // ============================================================================
+  router.get('/streets', requireAuth, async (_req: AuthedRequest, res) => {
+    try {
+      await ensureReferenceData();
+      const rows = await db
+        .select({
+          id: streets.id,
+          nameEn: streets.nameEn,
+          nameTa: streets.nameTa,
+          status: streets.status,
+        })
+        .from(streets)
+        .where(eq(streets.status, 'active'))
+        .orderBy(asc(streets.nameEn));
+      return res.json({ streets: rows });
+    } catch (error) {
+      console.error('Fetch active streets error:', error);
+      return res.status(500).json({ error: 'Failed to load streets.' });
+    }
+  });
+
+  router.get(
+    '/admin/streets',
+    requireAuth,
+    requireRole('admin'),
+    async (_req: AuthedRequest, res) => {
+      try {
+        await ensureReferenceData();
+        const rows = await db
+          .select()
+          .from(streets)
+          .orderBy(asc(streets.status), asc(streets.nameEn));
+        return res.json({ streets: rows });
+      } catch (error) {
+        console.error('Fetch admin streets error:', error);
+        return res.status(500).json({ error: 'Failed to load streets.' });
+      }
+    }
+  );
+
+  router.post(
+    '/admin/streets',
+    requireAuth,
+    requireRole('admin'),
+    requireSsoForPrivileged,
+    async (req: AuthedRequest, res) => {
+      try {
+        const auth = req.auth!;
+        const nameEn = String(req.body?.nameEn || '').trim().slice(0, 120);
+        const nameTa = String(req.body?.nameTa || '').trim().slice(0, 120);
+        const status = req.body?.status === 'inactive' ? 'inactive' : 'active';
+
+        if (!nameEn || !nameTa) {
+          return res.status(400).json({
+            error: 'Both English (EN) and Tamil (TA) street names are required.',
+          });
+        }
+
+        const existing = await db
+          .select({ id: streets.id })
+          .from(streets)
+          .where(sql`LOWER(${streets.nameEn}) = LOWER(${nameEn})`)
+          .limit(1);
+        if (existing.length > 0) {
+          return res.status(409).json({ error: 'A street with this English name already exists.' });
+        }
+
+        const created = await db.transaction(async (tx) => {
+          const [row] = await tx
+            .insert(streets)
+            .values({
+              nameEn,
+              nameTa,
+              status,
+              createdBy: auth.userAccountId,
+              updatedBy: auth.userAccountId,
+            })
+            .returning();
+
+          await recordAudit(tx, {
+            actorUserId: auth.userAccountId,
+            actorMemberId: auth.memberId,
+            actorUsername: auth.username,
+            actorRoleCodes: auth.roles,
+            entityType: 'street',
+            entityId: row.id,
+            action: 'street_created',
+            newValues: { nameEn, nameTa, status },
+          });
+
+          return row;
+        });
+
+        return res.status(201).json({ street: created });
+      } catch (error: any) {
+        console.error('Create street error:', error);
+        return res.status(400).json({ error: error.message || 'Failed to create street.' });
+      }
+    }
+  );
+
+  router.patch(
+    '/admin/streets/:id',
+    requireAuth,
+    requireRole('admin'),
+    requireSsoForPrivileged,
+    async (req: AuthedRequest, res) => {
+      try {
+        const auth = req.auth!;
+        const id = String(req.params.id || '').trim();
+        if (!isValidUuid(id)) {
+          return res.status(400).json({ error: 'Invalid street ID.' });
+        }
+
+        const [existing] = await db.select().from(streets).where(eq(streets.id, id)).limit(1);
+        if (!existing) {
+          return res.status(404).json({ error: 'Street not found.' });
+        }
+
+        const nameEn =
+          req.body?.nameEn !== undefined
+            ? String(req.body.nameEn).trim().slice(0, 120)
+            : existing.nameEn;
+        const nameTa =
+          req.body?.nameTa !== undefined
+            ? String(req.body.nameTa).trim().slice(0, 120)
+            : existing.nameTa;
+        const status =
+          req.body?.status === 'active' || req.body?.status === 'inactive'
+            ? req.body.status
+            : existing.status;
+
+        if (!nameEn || !nameTa) {
+          return res.status(400).json({
+            error: 'Both English (EN) and Tamil (TA) street names are required.',
+          });
+        }
+
+        const duplicate = await db
+          .select({ id: streets.id })
+          .from(streets)
+          .where(sql`LOWER(${streets.nameEn}) = LOWER(${nameEn}) AND ${streets.id} <> ${id}`)
+          .limit(1);
+        if (duplicate.length > 0) {
+          return res
+            .status(409)
+            .json({ error: 'Another street with this English name already exists.' });
+        }
+
+        const updated = await db.transaction(async (tx) => {
+          const [row] = await tx
+            .update(streets)
+            .set({
+              nameEn,
+              nameTa,
+              status,
+              updatedAt: new Date(),
+              updatedBy: auth.userAccountId,
+            })
+            .where(eq(streets.id, id))
+            .returning();
+
+          await recordAudit(tx, {
+            actorUserId: auth.userAccountId,
+            actorMemberId: auth.memberId,
+            actorUsername: auth.username,
+            actorRoleCodes: auth.roles,
+            entityType: 'street',
+            entityId: row.id,
+            action: 'street_updated',
+            oldValues: {
+              nameEn: existing.nameEn,
+              nameTa: existing.nameTa,
+              status: existing.status,
+            },
+            newValues: { nameEn, nameTa, status },
+          });
+
+          return row;
+        });
+
+        return res.json({ street: updated });
+      } catch (error: any) {
+        console.error('Update street error:', error);
+        return res.status(400).json({ error: error.message || 'Failed to update street.' });
+      }
+    }
+  );
+
+  router.delete(
+    '/admin/streets/:id',
+    requireAuth,
+    requireRole('admin'),
+    requireSsoForPrivileged,
+    async (req: AuthedRequest, res) => {
+      try {
+        const auth = req.auth!;
+        const id = String(req.params.id || '').trim();
+        if (!isValidUuid(id)) {
+          return res.status(400).json({ error: 'Invalid street ID.' });
+        }
+
+        const [existing] = await db.select().from(streets).where(eq(streets.id, id)).limit(1);
+        if (!existing) {
+          return res.status(404).json({ error: 'Street not found.' });
+        }
+
+        const [used] = await db
+          .select({ count: sql<number>`COUNT(*)::int` })
+          .from(members)
+          .where(sql`LOWER(${members.streetEn}) = LOWER(${existing.nameEn})`);
+
+        if ((used?.count ?? 0) > 0) {
+          return res.status(409).json({
+            error: 'Street is assigned to existing members. Mark it Inactive instead.',
+          });
+        }
+
+        await db.transaction(async (tx) => {
+          await tx.delete(streets).where(eq(streets.id, id));
+          await recordAudit(tx, {
+            actorUserId: auth.userAccountId,
+            actorMemberId: auth.memberId,
+            actorUsername: auth.username,
+            actorRoleCodes: auth.roles,
+            entityType: 'street',
+            entityId: id,
+            action: 'street_deleted',
+            oldValues: {
+              nameEn: existing.nameEn,
+              nameTa: existing.nameTa,
+              status: existing.status,
+            },
+          });
+        });
+
+        return res.json({ ok: true });
+      } catch (error: any) {
+        console.error('Delete street error:', error);
+        return res.status(400).json({ error: error.message || 'Failed to delete street.' });
       }
     }
   );

@@ -8,6 +8,7 @@ import {
   MonthlyContributionTrendsChart,
   type MonthlyTrendPoint,
 } from './MonthlyContributionTrendsChart';
+import { SupportRequestsDoughnutChart } from './SupportRequestsDoughnutChart';
 
 export interface UserSession {
   userAccountId: string;
@@ -19,6 +20,7 @@ export interface UserSession {
   avatarUrl?: string | null;
   preferredLanguage?: 'en' | 'ta';
   roles: Array<'admin' | 'committee_member' | 'treasurer' | 'member' | 'auditor'>;
+  authMethod?: 'sso' | 'password';
 }
 
 type DashboardPeriod = 'all_time' | 'yearly' | 'monthly';
@@ -40,11 +42,54 @@ interface DashboardData {
       balance: string;
     }>;
   };
+  amountInHand?: {
+    inrTotal: string;
+    aedTotal: string;
+    indiaBankInr: string;
+    indiaCashInr: string;
+    uaeCollectionAed: string;
+  };
+  amountReleased?: {
+    inrTotal: string;
+    aedTotal: string;
+    payoutCount: number;
+    operationalExpensesInr: string;
+    otherInflowsInr: string;
+  };
+  supportRequests?: {
+    received: number;
+    pending: number;
+    approved: number;
+    awaitingPayout: number;
+    paid: number;
+    rejected: number;
+    cancelled: number;
+    emergency: number;
+    normal: number;
+  };
   communitySummary: {
     activeMembers: number;
+    totalMembers?: number;
+    inactiveMembers?: number;
     pendingPayments?: number;
     pendingAssistance?: number;
     approvedAwaitingPayout?: number;
+    openDues?: {
+      count: number;
+      inrTotal: string;
+      aedTotal: string;
+    };
+    uaeSettlementSummary?: {
+      confirmedCount: number;
+      totalAedSettled: string;
+      totalNetInr: string;
+      latest: {
+        settlementMonth: string;
+        totalAedCollected: string;
+        netInrAmount: string;
+        exchangeRateInrPerAed: string;
+      } | null;
+    };
     monthlyCollections: Array<{ currencyCode: string; total: string; count: number }>;
     periodCollections?: Array<{ currencyCode: string; total: string; count: number }>;
     monthlyTrends: MonthlyTrendPoint[];
@@ -122,6 +167,26 @@ export const DashboardView: React.FC<{
   const verifiedSubLabel =
     period === 'all_time' ? t.allTimeVerified : `${activePeriodLabel} ${t.periodVerified}`;
 
+  const isPrivileged = user.roles.some((r) =>
+    ['admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
+  );
+
+  const inHandInr = data?.amountInHand?.inrTotal ?? data?.balances.inrTotal ?? '0.00';
+  const inHandAed = data?.amountInHand?.aedTotal ?? data?.balances.aedTotal ?? '0.00';
+  const releasedInr = data?.amountReleased?.inrTotal ?? '0.00';
+  const releasedAed = data?.amountReleased?.aedTotal ?? '0.00';
+  const supportStats = data?.supportRequests ?? {
+    received: 0,
+    pending: 0,
+    approved: 0,
+    awaitingPayout: 0,
+    paid: 0,
+    rejected: 0,
+    cancelled: 0,
+    emergency: 0,
+    normal: 0,
+  };
+
   return (
     <div className="space-y-8">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -153,7 +218,7 @@ export const DashboardView: React.FC<{
                   key={opt.id}
                   type="button"
                   onClick={() => setPeriod(opt.id)}
-                  className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition ${
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition ${
                     active
                       ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
                       : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
@@ -221,78 +286,206 @@ export const DashboardView: React.FC<{
       ) : (
         data && (
           <>
-            {/* Currency-Separated KPI Strip */}
+            {/* Primary KPI Strip: Amount in Hand (INR & AED), Amount Released, Support Requests */}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
                 <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  {t.inrBalance}
-                  {period !== 'all_time' ? ` (${activePeriodLabel})` : ''}
+                  {t.amountInHandInr}
                 </div>
                 <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-emerald-900 dark:text-emerald-400">
-                  {formatMoney(data.balances.inrTotal, 'INR')}
+                  {formatMoney(inHandInr, 'INR')}
                 </div>
-                <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                  {verifiedSubLabel}: {formatMoney(inrCollection?.total || '0', 'INR')}
+                <div className="mt-2 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                  {data.amountInHand
+                    ? `${t.indiaBankShort}: ${formatMoney(data.amountInHand.indiaBankInr, 'INR')} · ${t.indiaCashShort}: ${formatMoney(data.amountInHand.indiaCashInr, 'INR')}`
+                    : `${verifiedSubLabel}: ${formatMoney(inrCollection?.total || '0', 'INR')}`}
                 </div>
               </div>
 
               <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
                 <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  {t.aedBalance}
-                  {period !== 'all_time' ? ` (${activePeriodLabel})` : ''}
+                  {t.amountInHandAed}
                 </div>
                 <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
-                  {formatMoney(data.balances.aedTotal, 'AED')}
+                  {formatMoney(inHandAed, 'AED')}
                 </div>
-                <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                <div className="mt-2 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
                   {verifiedSubLabel}: {formatMoney(aedCollection?.total || '0', 'AED')}
                 </div>
               </div>
 
               <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
                 <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  {t.activeMembers}
+                  {t.amountReleased}
+                  {period !== 'all_time' ? ` (${activePeriodLabel})` : ''}
                 </div>
                 <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
-                  {data.communitySummary.activeMembers}
+                  {formatMoney(releasedInr, 'INR')}
                 </div>
-                {data.communitySummary.pendingPayments !== undefined && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('contributions')}
-                    className="mt-2 text-xs font-medium text-emerald-800 hover:underline dark:text-emerald-400"
-                  >
-                    {t.pendingPayments}: {data.communitySummary.pendingPayments} →
-                  </button>
-                )}
+                <div className="mt-2 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                  {Number(releasedAed) > 0
+                    ? `${formatMoney(releasedAed, 'AED')} · `
+                    : ''}
+                  {data.amountReleased?.payoutCount ?? 0} {t.payoutsCountLabel}
+                </div>
               </div>
 
               <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
                 <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  {data.communitySummary.pendingAssistance !== undefined
-                    ? t.pendingAssistance
-                    : t.expectedContribution}
+                  {t.supportRequestsTitle}
+                  {period !== 'all_time' ? ` (${activePeriodLabel})` : ''}
                 </div>
                 <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
-                  {data.communitySummary.pendingAssistance !== undefined
-                    ? data.communitySummary.pendingAssistance
-                    : data.ownSummary.member
-                      ? formatMoney(
-                          data.ownSummary.member.expectedContributionAmount,
-                          data.ownSummary.member.expectedContributionCurrency
-                        )
-                      : '—'}
+                  {supportStats.received}
                 </div>
-                {data.communitySummary.approvedAwaitingPayout !== undefined && (
+                <div className="mt-2 text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                  {t.requestsApproved}:{' '}
+                  <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                    {supportStats.approved}
+                  </span>{' '}
+                  · {t.requestsRejected}:{' '}
+                  <span className="font-mono font-semibold text-red-700 dark:text-red-400">
+                    {supportStats.rejected}
+                  </span>{' '}
+                  · {t.requestsPendingReview}:{' '}
+                  <span className="font-mono font-semibold text-amber-700 dark:text-amber-400">
+                    {supportStats.pending}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Support Requests Doughnut Chart & Fund/Community Details */}
+            <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-2">
+              <SupportRequestsDoughnutChart
+                stats={supportStats}
+                periodLabel={activePeriodLabel}
+                lang={lang}
+                pendingAssistanceQueue={data.communitySummary.pendingAssistance}
+                awaitingPayoutQueue={data.communitySummary.approvedAwaitingPayout}
+                onOpenAssistance={() => onNavigate('assistance')}
+              />
+
+              <section className="flex flex-col rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+                <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      {t.fundCommunityDetails}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                      {activePeriodLabel}
+                    </p>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => onNavigate('assistance')}
-                    className="mt-2 text-xs font-medium text-emerald-800 hover:underline dark:text-emerald-400"
+                    onClick={() => onNavigate(isPrivileged ? 'treasury' : 'contributions')}
+                    className="text-xs font-medium text-emerald-800 whitespace-nowrap shrink-0 hover:underline dark:text-emerald-400"
                   >
-                    {t.awaitingPayout}: {data.communitySummary.approvedAwaitingPayout} →
+                    {isPrivileged ? t.openTreasury : t.contributions} →
                   </button>
-                )}
-              </div>
+                </div>
+
+                <div className="divide-y divide-slate-100 text-xs dark:divide-slate-800">
+                  <div className="flex items-center justify-between gap-4 px-5 py-3">
+                    <span className="text-slate-600 dark:text-slate-300">{t.activeMembers}</span>
+                    <div className="text-right">
+                      <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                        {data.communitySummary.activeMembers}
+                      </span>
+                      {data.communitySummary.totalMembers !== undefined &&
+                        data.communitySummary.inactiveMembers !== undefined &&
+                        data.communitySummary.inactiveMembers > 0 && (
+                          <span className="ml-2 text-slate-500 dark:text-slate-400">
+                            / {data.communitySummary.totalMembers}
+                          </span>
+                        )}
+                      {data.communitySummary.pendingPayments !== undefined && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('contributions')}
+                          className="ml-3 font-medium text-emerald-800 hover:underline dark:text-emerald-400"
+                        >
+                          {t.pendingPayments}: {data.communitySummary.pendingPayments} →
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 px-5 py-3">
+                    <span className="text-slate-600 dark:text-slate-300">
+                      {t.verifiedContributionsLabel} ({verifiedSubLabel})
+                    </span>
+                    <span className="text-right font-mono font-semibold tabular-nums text-emerald-800 dark:text-emerald-400">
+                      {formatMoney(inrCollection?.total || '0', 'INR')} ·{' '}
+                      {formatMoney(aedCollection?.total || '0', 'AED')}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 px-5 py-3">
+                    <span className="text-slate-600 dark:text-slate-300">
+                      {t.otherInflowsLabel}
+                    </span>
+                    <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                      {formatMoney(data.amountReleased?.otherInflowsInr || '0', 'INR')}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 px-5 py-3">
+                    <span className="text-slate-600 dark:text-slate-300">
+                      {t.operationalExpensesLabel}
+                    </span>
+                    <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                      {formatMoney(data.amountReleased?.operationalExpensesInr || '0', 'INR')}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 px-5 py-3">
+                    <span className="text-slate-600 dark:text-slate-300">{t.openDuesLabel}</span>
+                    <span className="text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                      {data.communitySummary.openDues?.count ?? 0} ·{' '}
+                      {formatMoney(data.communitySummary.openDues?.inrTotal || '0', 'INR')} ·{' '}
+                      {formatMoney(data.communitySummary.openDues?.aedTotal || '0', 'AED')}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 px-5 py-3">
+                    <span className="text-slate-600 dark:text-slate-300">
+                      {t.uaeSettlementsLabel}
+                    </span>
+                    <span className="text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                      {data.communitySummary.uaeSettlementSummary?.confirmedCount ?? 0} ·{' '}
+                      {formatMoney(
+                        data.communitySummary.uaeSettlementSummary?.totalNetInr || '0',
+                        'INR'
+                      )}
+                    </span>
+                  </div>
+
+                  {data.communitySummary.uaeSettlementSummary?.latest && (
+                    <div className="flex items-center justify-between gap-4 px-5 py-3">
+                      <span className="text-slate-600 dark:text-slate-300">
+                        {t.latestSettlementLabel}
+                      </span>
+                      <span className="text-right font-mono text-slate-700 tabular-nums dark:text-slate-300">
+                        {data.communitySummary.uaeSettlementSummary.latest.settlementMonth.slice(
+                          0,
+                          7
+                        )}{' '}
+                        ·{' '}
+                        {formatMoney(
+                          data.communitySummary.uaeSettlementSummary.latest.totalAedCollected,
+                          'AED'
+                        )}{' '}
+                        →{' '}
+                        {formatMoney(
+                          data.communitySummary.uaeSettlementSummary.latest.netInrAmount,
+                          'INR'
+                        )}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </section>
             </div>
 
             {/* Verified Contribution Trends */}

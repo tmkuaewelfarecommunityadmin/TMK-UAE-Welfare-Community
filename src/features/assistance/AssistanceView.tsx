@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, fileToBase64Attachment } from '../../shared/api/client';
 import { AttachmentPreviewModal } from '../../shared/components/AttachmentPreviewModal';
+import { SsoRequiredBanner } from '../../shared/components/SsoRequiredBanner';
 import { StatusText, formatMoney } from '../../shared/components/StatusText';
 import type { Language } from '../../shared/i18n/translations';
 import { translations } from '../../shared/i18n/translations';
@@ -67,8 +68,11 @@ interface AssistanceItem {
 
 export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = ({ user, lang }) => {
   const t = translations[lang];
+  const isSso = user.authMethod === 'sso';
   const isAdmin = user.roles.includes('admin');
-  const canExecutePayout = user.roles.some((r) => r === 'treasurer' || r === 'admin');
+  const isPrivileged = user.roles.some((r) => r !== 'member');
+  const canManageReasons = isAdmin && isSso;
+  const canExecutePayout = user.roles.some((r) => r === 'treasurer' || r === 'admin') && isSso;
   const [requests, setRequests] = useState<AssistanceItem[]>([]);
   const [activeReasons, setActiveReasons] = useState<AssistanceReason[]>([]);
   const [adminReasons, setAdminReasons] = useState<AssistanceReason[]>([]);
@@ -358,7 +362,7 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {isAdmin && (
+          {canManageReasons && (
             <button
               type="button"
               onClick={() => setShowManageReasons((v) => !v)}
@@ -383,6 +387,8 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
         </div>
       </div>
 
+      {isPrivileged && !isSso && <SsoRequiredBanner lang={lang} />}
+
       {notice && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
           {notice}
@@ -395,7 +401,7 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
       )}
 
       {/* Admin: Manage Assistance Reasons (EN, TA, Status) */}
-      {isAdmin && showManageReasons && (
+      {canManageReasons && showManageReasons && (
         <section className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
@@ -610,6 +616,7 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
                 required
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
+                placeholder={t.amountPlaceholder}
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
               />
             </div>
@@ -800,7 +807,8 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {item.status === 'pending_approval' &&
+                  {isSso &&
+                    item.status === 'pending_approval' &&
                     item.round?.isEligibleVoter &&
                     !item.round.hasVoted && (
                       <>

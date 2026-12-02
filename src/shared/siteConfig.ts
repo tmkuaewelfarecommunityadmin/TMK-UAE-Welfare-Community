@@ -24,6 +24,7 @@ export interface SiteConfig {
   heroSubtitleTa: string;
   highlights: LandingHighlight[];
   sliderPhotos: LandingSlidePhoto[];
+  maxPublicAssistanceInr?: number;
 }
 
 const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);

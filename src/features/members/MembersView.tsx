@@ -11,9 +11,16 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../../shared/api/client';
+import { SsoRequiredBanner } from '../../shared/components/SsoRequiredBanner';
 import { formatMoney } from '../../shared/components/StatusText';
 import type { Language } from '../../shared/i18n/translations';
 import { translations } from '../../shared/i18n/translations';
+import {
+  DEFAULT_VILLAGE_EN,
+  DEFAULT_VILLAGE_TA,
+  isDefaultVillageName,
+  type StreetOption,
+} from '../../shared/location';
 import type { UserSession } from '../dashboard/DashboardView';
 
 interface MemberRow {
@@ -24,7 +31,9 @@ interface MemberRow {
   phoneNumber: string | null;
   email: string | null;
   streetEn: string | null;
+  streetTa: string | null;
   locationEn: string | null;
+  locationTa: string | null;
   contributionFrequency: 'monthly' | 'yearly';
   expectedContributionAmount: string;
   expectedContributionCurrency: 'INR' | 'AED';
@@ -68,10 +77,14 @@ const MemberStatusBadge: React.FC<{ status: 'active' | 'inactive'; lang: Languag
 
 export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ user, lang }) => {
   const t = translations[lang];
+  const isSso = user.authMethod === 'sso';
   const isAdmin = user.roles.includes('admin');
-  const canEditMembers = isAdmin || user.roles.includes('committee_member');
+  const hasMemberAdminRole = isAdmin || user.roles.includes('committee_member');
+  const canEditMembers = hasMemberAdminRole && isSso;
+  const canAdminMembers = isAdmin && isSso;
 
   const [membersList, setMembersList] = useState<MemberRow[]>([]);
+  const [streetOptions, setStreetOptions] = useState<StreetOption[]>([]);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [loading, setLoading] = useState(true);
@@ -81,13 +94,15 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
   // Create / Edit member modal
   const [editingMember, setEditingMember] = useState<MemberRow | null>(null);
   const [showMemberModal, setShowMemberModal] = useState(false);
-  const [mNum, setMNum] = useState('');
   const [mNameEn, setMNameEn] = useState('');
   const [mNameTa, setMNameTa] = useState('');
   const [mPhone, setMPhone] = useState('');
   const [mEmail, setMEmail] = useState('');
+  const [mVillageMode, setMVillageMode] = useState<'default' | 'other'>('default');
   const [mStreet, setMStreet] = useState('');
-  const [mLoc, setMLoc] = useState('');
+  const [mStreetTa, setMStreetTa] = useState('');
+  const [mLoc, setMLoc] = useState(DEFAULT_VILLAGE_EN);
+  const [mLocTa, setMLocTa] = useState(DEFAULT_VILLAGE_TA);
   const [mFreq, setMFreq] = useState<'monthly' | 'yearly'>('monthly');
   const [mAmt, setMAmt] = useState('500');
   const [mCur, setMCur] = useState<'INR' | 'AED'>('INR');
@@ -106,8 +121,12 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
     setLoading(true);
     setError(null);
     try {
-      const res = await apiFetch<{ members: MemberRow[] }>('/api/members');
-      setMembersList(res.members);
+      const [memRes, streetRes] = await Promise.all([
+        apiFetch<{ members: MemberRow[] }>('/api/members'),
+        apiFetch<{ streets: StreetOption[] }>('/api/streets').catch(() => ({ streets: [] })),
+      ]);
+      setMembersList(memRes.members);
+      setStreetOptions(streetRes.streets || []);
     } catch (err: any) {
       setError(err.message || 'Failed to load members.');
     } finally {
@@ -128,7 +147,10 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
         m.memberNumber.toLowerCase().includes(q) ||
         m.fullNameEn.toLowerCase().includes(q) ||
         (m.fullNameTa || '').toLowerCase().includes(q) ||
+        (m.streetEn || '').toLowerCase().includes(q) ||
+        (m.streetTa || '').toLowerCase().includes(q) ||
         (m.locationEn || '').toLowerCase().includes(q) ||
+        (m.locationTa || '').toLowerCase().includes(q) ||
         (m.userAccount?.username || '').toLowerCase().includes(q)
       );
     });
@@ -146,31 +168,36 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
 
   const openCreateModal = () => {
     setEditingMember(null);
-    setMNum(`M-${String(membersList.length + 1).padStart(4, '0')}`);
     setMNameEn('');
     setMNameTa('');
     setMPhone('');
     setMEmail('');
+    setMVillageMode('default');
     setMStreet('');
-    setMLoc('');
+    setMStreetTa('');
+    setMLoc(DEFAULT_VILLAGE_EN);
+    setMLocTa(DEFAULT_VILLAGE_TA);
     setMFreq('monthly');
-    setMAmt('500');
     setMCur('INR');
+    setMAmt('500');
     setShowMemberModal(true);
   };
 
   const openEditModal = (m: MemberRow) => {
     setEditingMember(m);
-    setMNum(m.memberNumber);
     setMNameEn(m.fullNameEn);
     setMNameTa(m.fullNameTa || '');
     setMPhone(m.phoneNumber || '');
     setMEmail(m.email || '');
+    const defaultVillage = isDefaultVillageName(m.locationEn);
+    setMVillageMode(defaultVillage ? 'default' : 'other');
     setMStreet(m.streetEn || '');
-    setMLoc(m.locationEn || '');
+    setMStreetTa(m.streetTa || '');
+    setMLoc(defaultVillage ? DEFAULT_VILLAGE_EN : m.locationEn || '');
+    setMLocTa(defaultVillage ? DEFAULT_VILLAGE_TA : m.locationTa || '');
     setMFreq(m.contributionFrequency);
-    setMAmt(m.expectedContributionAmount);
     setMCur(m.expectedContributionCurrency);
+    setMAmt(m.expectedContributionAmount);
     setShowMemberModal(true);
   };
 
@@ -180,14 +207,20 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
     setError(null);
     setNotice(null);
     try {
+      const resolvedLocationEn =
+        mVillageMode === 'default' ? DEFAULT_VILLAGE_EN : mLoc.trim();
+      const resolvedLocationTa =
+        mVillageMode === 'default' ? DEFAULT_VILLAGE_TA : mLocTa.trim() || null;
+
       const payload = {
-        memberNumber: mNum,
         fullNameEn: mNameEn,
         fullNameTa: mNameTa,
         phoneNumber: mPhone,
         email: mEmail,
-        streetEn: mStreet,
-        locationEn: mLoc,
+        streetEn: mStreet.trim() || null,
+        streetTa: mStreetTa.trim() || null,
+        locationEn: resolvedLocationEn,
+        locationTa: resolvedLocationTa,
         contributionFrequency: mFreq,
         expectedContributionAmount: Number(mAmt),
         expectedContributionCurrency: mCur,
@@ -199,11 +232,11 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
         });
         setNotice(`Member ${editingMember.memberNumber} updated.`);
       } else {
-        await apiFetch('/api/members', {
+        const res = await apiFetch<{ member: MemberRow }>('/api/members', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
-        setNotice(`Member ${mNum} created.`);
+        setNotice(`Member ${res.member.memberNumber} created.`);
       }
       setShowMemberModal(false);
       await load();
@@ -292,6 +325,8 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
         )}
       </div>
 
+      {hasMemberAdminRole && !isSso && <SsoRequiredBanner lang={lang} />}
+
       {notice && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
           {notice}
@@ -379,7 +414,12 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
                     <td className="px-4 py-3 text-slate-600 dark:text-slate-300">
                       <div>{m.phoneNumber || m.email || '—'}</div>
                       <div className="text-[11px] text-slate-400">
-                        {[m.streetEn, m.locationEn].filter(Boolean).join(', ') || '—'}
+                        {(lang === 'ta'
+                          ? [m.streetTa || m.streetEn, m.locationTa || m.locationEn]
+                          : [m.streetEn, m.locationEn]
+                        )
+                          .filter(Boolean)
+                          .join(', ') || '—'}
                       </div>
                     </td>
                     <td className="px-4 py-3 text-right">
@@ -438,7 +478,7 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
                             </button>
                           </>
                         )}
-                        {isAdmin && (
+                        {canAdminMembers && (
                           <button
                             type="button"
                             onClick={() => openAccessModal(m)}
@@ -470,19 +510,6 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
               {editingMember ? `Edit Member ${editingMember.memberNumber}` : 'Create New Member'}
             </h3>
             <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Member Number *
-                </label>
-                <input
-                  type="text"
-                  required
-                  disabled={Boolean(editingMember)}
-                  value={mNum}
-                  onChange={(e) => setMNum(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm uppercase disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950"
-                />
-              </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Full Name (English) *
@@ -530,25 +557,116 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Street
+                  {t.villageLabel} *
                 </label>
-                <input
-                  type="text"
-                  value={mStreet}
-                  onChange={(e) => setMStreet(e.target.value)}
+                <select
+                  value={mVillageMode}
+                  onChange={(e) => {
+                    const nextMode = e.target.value as 'default' | 'other';
+                    setMVillageMode(nextMode);
+                    if (nextMode === 'default') {
+                      setMLoc(DEFAULT_VILLAGE_EN);
+                      setMLocTa(DEFAULT_VILLAGE_TA);
+                      const matchedStreet = streetOptions.find(
+                        (s) => s.nameEn.toLowerCase() === mStreet.trim().toLowerCase()
+                      );
+                      if (matchedStreet) {
+                        setMStreet(matchedStreet.nameEn);
+                        setMStreetTa(matchedStreet.nameTa);
+                      } else {
+                        setMStreet('');
+                        setMStreetTa('');
+                      }
+                    } else {
+                      if (isDefaultVillageName(mLoc)) {
+                        setMLoc('');
+                        setMLocTa('');
+                      }
+                    }
+                  }}
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
-                />
+                >
+                  <option value="default">{t.defaultVillageLabel}</option>
+                  <option value="other">{t.otherOption}</option>
+                </select>
               </div>
+              {mVillageMode === 'other' && (
+                <>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      {t.customVillageEn} *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={120}
+                      value={mLoc}
+                      onChange={(e) => setMLoc(e.target.value)}
+                      placeholder="e.g. Dubai, Abu Dhabi, Chennai"
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      {t.customVillageTa}
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={120}
+                      value={mLocTa}
+                      onChange={(e) => setMLocTa(e.target.value)}
+                      placeholder="எ.கா. துபாய் / சென்னை"
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                </>
+              )}
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Location (Village / UAE City)
+                  {t.streetLabel}
                 </label>
-                <input
-                  type="text"
-                  value={mLoc}
-                  onChange={(e) => setMLoc(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
-                />
+                {mVillageMode === 'default' ? (
+                  <>
+                    <select
+                      value={mStreet}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const matched = streetOptions.find((s) => s.nameEn === val);
+                        setMStreet(val);
+                        setMStreetTa(matched?.nameTa || '');
+                      }}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                    >
+                      <option value="">{t.selectStreet}</option>
+                      {streetOptions.map((s) => (
+                        <option key={s.id} value={s.nameEn}>
+                          {lang === 'ta' ? `${s.nameTa} (${s.nameEn})` : `${s.nameEn} (${s.nameTa})`}
+                        </option>
+                      ))}
+                      {mStreet &&
+                        !streetOptions.some(
+                          (s) => s.nameEn.toLowerCase() === mStreet.trim().toLowerCase()
+                        ) && <option value={mStreet}>{mStreet}</option>}
+                    </select>
+                    {streetOptions.length === 0 && (
+                      <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-400">
+                        {t.noStreetsHint}
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={mStreet}
+                    onChange={(e) => {
+                      setMStreet(e.target.value);
+                      setMStreetTa('');
+                    }}
+                    placeholder={lang === 'ta' ? 'தெரு / பகுதி பெயர்' : 'Enter street / area'}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  />
+                )}
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -565,6 +683,23 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Expected Currency
+                </label>
+                <select
+                  value={mCur}
+                  onChange={(e) => {
+                    const nextCur = e.target.value as 'INR' | 'AED';
+                    setMCur(nextCur);
+                    setMAmt(nextCur === 'AED' ? '25' : '500');
+                  }}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                >
+                  <option value="INR">INR</option>
+                  <option value="AED">AED</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Expected Contribution Amount
                 </label>
                 <input
@@ -576,19 +711,6 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
                   onChange={(e) => setMAmt(e.target.value)}
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
                 />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Expected Currency
-                </label>
-                <select
-                  value={mCur}
-                  onChange={(e) => setMCur(e.target.value as 'INR' | 'AED')}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
-                >
-                  <option value="INR">INR</option>
-                  <option value="AED">AED</option>
-                </select>
               </div>
             </div>
             <div className="mt-5 flex justify-end gap-2">

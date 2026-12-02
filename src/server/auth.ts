@@ -19,6 +19,7 @@ export interface AuthContext {
   avatarUrl: string | null;
   preferredLanguage: 'en' | 'ta';
   roles: RoleCode[];
+  authMethod: 'sso' | 'password';
 }
 
 export interface AuthedRequest extends Request {
@@ -146,6 +147,7 @@ export async function resolveAuthFromToken(token: string): Promise<AuthContext |
       avatarUrl: account.avatarDataUrl || null,
       preferredLanguage: account.preferredLanguage === 'ta' ? 'ta' : 'en',
       roles: assignedRoles,
+      authMethod: 'password',
     };
   }
 
@@ -216,6 +218,7 @@ export async function resolveAuthFromToken(token: string): Promise<AuthContext |
     avatarUrl: account.avatarDataUrl || null,
     preferredLanguage: account.preferredLanguage === 'ta' ? 'ta' : 'en',
     roles: assignedRoles,
+    authMethod: 'sso',
   };
 }
 
@@ -249,4 +252,18 @@ export function requireRole(...allowedRoles: RoleCode[]) {
     }
     next();
   };
+}
+
+export function requireSsoForPrivileged(req: AuthedRequest, res: Response, next: NextFunction) {
+  if (!req.auth) {
+    return res.status(401).json({ error: 'Unauthorized.' });
+  }
+  if (req.auth.authMethod !== 'sso') {
+    return res.status(403).json({
+      error:
+        'Forbidden: Approval and privileged actions require signing in with Google SSO.',
+      code: 'SSO_REQUIRED',
+    });
+  }
+  next();
 }

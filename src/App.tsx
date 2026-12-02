@@ -9,6 +9,7 @@ import {
   LayoutDashboard,
   LayoutTemplate,
   LogOut,
+  MapPin,
   Moon,
   MoreHorizontal,
   ShieldAlert,
@@ -28,6 +29,7 @@ import { translations } from './shared/i18n/translations';
 import { OfflineIndicator, PWAInstallButton } from './shared/pwa/PWAInstall';
 import type { SiteConfig } from './shared/siteConfig';
 import { LandingDesignView } from './features/admin/LandingDesignView';
+import { StreetsManager } from './features/admin/StreetsManager';
 import { AssistanceView } from './features/assistance/AssistanceView';
 import { AuditView } from './features/audit/AuditView';
 import { AccountProfileModal, getInitials } from './features/auth/AccountProfileModal';
@@ -44,7 +46,8 @@ type TabKey =
   | 'treasury'
   | 'members'
   | 'audit'
-  | 'landing';
+  | 'landing'
+  | 'streets';
 
 export default function App() {
   const [lang, setLang] = useState<Language>(() => {
@@ -117,6 +120,7 @@ export default function App() {
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       if (fbUser) {
+        setMemorySessionToken(null);
         setFirebaseTokenProvider(() => fbUser.getIdToken());
         await fetchCurrentProfile(true);
       } else {
@@ -167,6 +171,7 @@ export default function App() {
     }
     if (isAdmin) {
       items.push({ key: 'landing', label: t.landingDesigner, Icon: LayoutTemplate });
+      items.push({ key: 'streets', label: t.manageStreets, Icon: MapPin });
     }
     return items;
   }, [user, t]);
@@ -367,10 +372,19 @@ export default function App() {
             {activeTab === 'audit' && <AuditView lang={lang} />}
             {activeTab === 'landing' && user.roles.includes('admin') && (
               <LandingDesignView
+                user={user}
                 lang={lang}
                 siteConfig={siteConfig}
                 onConfigUpdated={(cfg) => setSiteConfig(cfg)}
               />
+            )}
+            {activeTab === 'streets' && user.roles.includes('admin') && (
+              <div className="space-y-6">
+                <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+                  {t.manageStreets}
+                </h1>
+                <StreetsManager user={user} lang={lang} />
+              </div>
             )}
           </main>
         </div>

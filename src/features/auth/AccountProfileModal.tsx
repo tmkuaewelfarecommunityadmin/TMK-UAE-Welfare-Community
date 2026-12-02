@@ -3,6 +3,12 @@ import { Camera, CheckCircle2, KeyRound, LogOut, Save, Trash2, User, X } from 'l
 import { apiFetch } from '../../shared/api/client';
 import type { Language } from '../../shared/i18n/translations';
 import { translations } from '../../shared/i18n/translations';
+import {
+  DEFAULT_VILLAGE_EN,
+  DEFAULT_VILLAGE_TA,
+  isDefaultVillageName,
+  type StreetOption,
+} from '../../shared/location';
 import { resizeImageToDataUrl } from '../../shared/siteConfig';
 import type { UserSession } from '../dashboard/DashboardView';
 
@@ -78,10 +84,12 @@ export const AccountProfileModal: React.FC<{
   const [fullNameTa, setFullNameTa] = useState(user.fullNameTa || '');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [recoveryEmail, setRecoveryEmail] = useState(user.email || '');
+  const [villageMode, setVillageMode] = useState<'default' | 'other'>('default');
+  const [streetOptions, setStreetOptions] = useState<StreetOption[]>([]);
   const [streetEn, setStreetEn] = useState('');
   const [streetTa, setStreetTa] = useState('');
-  const [locationEn, setLocationEn] = useState('');
-  const [locationTa, setLocationTa] = useState('');
+  const [locationEn, setLocationEn] = useState(DEFAULT_VILLAGE_EN);
+  const [locationTa, setLocationTa] = useState(DEFAULT_VILLAGE_TA);
 
   const [profileBusy, setProfileBusy] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
@@ -106,9 +114,13 @@ export const AccountProfileModal: React.FC<{
 
     let active = true;
     setLoadingDetails(true);
-    apiFetch<MeResponse>('/api/auth/me')
-      .then((res) => {
+    Promise.all([
+      apiFetch<MeResponse>('/api/auth/me'),
+      apiFetch<{ streets: StreetOption[] }>('/api/streets').catch(() => ({ streets: [] })),
+    ])
+      .then(([res, streetRes]) => {
         if (!active) return;
+        setStreetOptions(streetRes.streets || []);
         const pref: Language =
           res.account?.preferredLanguage === 'ta' || res.user.preferredLanguage === 'ta'
             ? 'ta'
@@ -122,10 +134,12 @@ export const AccountProfileModal: React.FC<{
         setFullNameTa(res.member?.fullNameTa ?? res.user.fullNameTa ?? '');
         setPhoneNumber(res.member?.phoneNumber ?? '');
         setRecoveryEmail(res.account?.recoveryEmail ?? res.member?.email ?? res.user.email ?? '');
+        const defaultVillage = isDefaultVillageName(res.member?.locationEn);
+        setVillageMode(defaultVillage ? 'default' : 'other');
         setStreetEn(res.member?.streetEn ?? '');
         setStreetTa(res.member?.streetTa ?? '');
-        setLocationEn(res.member?.locationEn ?? '');
-        setLocationTa(res.member?.locationTa ?? '');
+        setLocationEn(defaultVillage ? DEFAULT_VILLAGE_EN : res.member?.locationEn ?? '');
+        setLocationTa(defaultVillage ? DEFAULT_VILLAGE_TA : res.member?.locationTa ?? '');
       })
       .catch((err: any) => {
         if (!active) return;
@@ -187,8 +201,14 @@ export const AccountProfileModal: React.FC<{
                 phoneNumber: phoneNumber.trim() || null,
                 streetEn: streetEn.trim() || null,
                 streetTa: streetTa.trim() || null,
-                locationEn: locationEn.trim() || null,
-                locationTa: locationTa.trim() || null,
+                locationEn:
+                  villageMode === 'default'
+                    ? DEFAULT_VILLAGE_EN
+                    : locationEn.trim() || null,
+                locationTa:
+                  villageMode === 'default'
+                    ? DEFAULT_VILLAGE_TA
+                    : locationTa.trim() || null,
               }
             : {}),
         }),
@@ -453,51 +473,108 @@ export const AccountProfileModal: React.FC<{
                   <>
                     <div>
                       <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
-                        {t.streetEn}
+                        {t.villageLabel}
                       </label>
-                      <input
-                        type="text"
-                        maxLength={120}
-                        value={streetEn}
-                        onChange={(e) => setStreetEn(e.target.value)}
+                      <select
+                        value={villageMode}
+                        onChange={(e) => {
+                          const nextMode = e.target.value as 'default' | 'other';
+                          setVillageMode(nextMode);
+                          if (nextMode === 'default') {
+                            setLocationEn(DEFAULT_VILLAGE_EN);
+                            setLocationTa(DEFAULT_VILLAGE_TA);
+                            const matched = streetOptions.find(
+                              (s) => s.nameEn.toLowerCase() === streetEn.trim().toLowerCase()
+                            );
+                            if (matched) {
+                              setStreetEn(matched.nameEn);
+                              setStreetTa(matched.nameTa);
+                            } else {
+                              setStreetEn('');
+                              setStreetTa('');
+                            }
+                          } else if (isDefaultVillageName(locationEn)) {
+                            setLocationEn('');
+                            setLocationTa('');
+                          }
+                        }}
                         className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                      />
+                      >
+                        <option value="default">{t.defaultVillageLabel}</option>
+                        <option value="other">{t.otherOption}</option>
+                      </select>
                     </div>
+
+                    {villageMode === 'other' && (
+                      <>
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                            {t.customVillageEn} *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            maxLength={120}
+                            value={locationEn}
+                            onChange={(e) => setLocationEn(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                            {t.customVillageTa}
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={120}
+                            value={locationTa}
+                            onChange={(e) => setLocationTa(e.target.value)}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                          />
+                        </div>
+                      </>
+                    )}
+
                     <div>
                       <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
-                        {t.streetTa}
+                        {t.streetLabel}
                       </label>
-                      <input
-                        type="text"
-                        maxLength={120}
-                        value={streetTa}
-                        onChange={(e) => setStreetTa(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
-                        {t.locationEn}
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={120}
-                        value={locationEn}
-                        onChange={(e) => setLocationEn(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
-                        {t.locationTa}
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={120}
-                        value={locationTa}
-                        onChange={(e) => setLocationTa(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                      />
+                      {villageMode === 'default' ? (
+                        <select
+                          value={streetEn}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const matched = streetOptions.find((s) => s.nameEn === val);
+                            setStreetEn(val);
+                            setStreetTa(matched?.nameTa || '');
+                          }}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                        >
+                          <option value="">{t.selectStreet}</option>
+                          {streetOptions.map((s) => (
+                            <option key={s.id} value={s.nameEn}>
+                              {lang === 'ta'
+                                ? `${s.nameTa} (${s.nameEn})`
+                                : `${s.nameEn} (${s.nameTa})`}
+                            </option>
+                          ))}
+                          {streetEn &&
+                            !streetOptions.some(
+                              (s) => s.nameEn.toLowerCase() === streetEn.trim().toLowerCase()
+                            ) && <option value={streetEn}>{streetEn}</option>}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          maxLength={120}
+                          value={streetEn}
+                          onChange={(e) => {
+                            setStreetEn(e.target.value);
+                            setStreetTa('');
+                          }}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                        />
+                      )}
                     </div>
                   </>
                 )}

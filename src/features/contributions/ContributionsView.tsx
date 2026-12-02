@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Check, Eye, Plus, Trash2, Upload, X } from 'lucide-react';
 import { apiFetch, fileToBase64Attachment } from '../../shared/api/client';
 import { AttachmentPreviewModal } from '../../shared/components/AttachmentPreviewModal';
+import { SsoRequiredBanner } from '../../shared/components/SsoRequiredBanner';
 import { StatusText, formatMoney } from '../../shared/components/StatusText';
 import type { Language } from '../../shared/i18n/translations';
 import { translations } from '../../shared/i18n/translations';
@@ -56,8 +57,12 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
   lang,
 }) => {
   const t = translations[lang];
+  const isSso = user.authMethod === 'sso';
   const isAdmin = user.roles.includes('admin');
   const isCommitteeOrAdmin = user.roles.some((r) => r === 'committee_member' || r === 'admin');
+  const canActPrivileged = isCommitteeOrAdmin && isSso;
+  const canActAdmin = isAdmin && isSso;
+  const canOpenPaymentForm = canActPrivileged || Boolean(user.memberId);
   const [subTab, setSubTab] = useState<'payments' | 'dues'>('payments');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [payments, setPayments] = useState<PaymentItem[]>([]);
@@ -157,7 +162,7 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
       await apiFetch('/api/contributions/payments', {
         method: 'POST',
         body: JSON.stringify({
-          memberId: isCommitteeOrAdmin && formMemberId ? formMemberId : undefined,
+          memberId: canActPrivileged && formMemberId ? formMemberId : undefined,
           contributionDueId: formDueId || undefined,
           paymentDate: formDate,
           amount: Number(formAmount),
@@ -303,15 +308,19 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
           </h1>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowForm((v) => !v)}
-          className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-emerald-800 px-4 py-2 text-xs font-medium text-white transition hover:bg-emerald-900 whitespace-nowrap"
-        >
-          <Plus className="h-4 w-4" />
-          <span>{isCommitteeOrAdmin ? t.recordCollection : t.submitPayment}</span>
-        </button>
+        {canOpenPaymentForm && (
+          <button
+            type="button"
+            onClick={() => setShowForm((v) => !v)}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-emerald-800 px-4 py-2 text-xs font-medium text-white transition hover:bg-emerald-900 whitespace-nowrap"
+          >
+            <Plus className="h-4 w-4" />
+            <span>{canActPrivileged ? t.recordCollection : t.submitPayment}</span>
+          </button>
+        )}
       </div>
+
+      {isCommitteeOrAdmin && !isSso && <SsoRequiredBanner lang={lang} />}
 
       {notice && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
@@ -330,10 +339,10 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
           className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900"
         >
           <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-            {isCommitteeOrAdmin ? t.recordCollection : t.submitPayment}
+            {canActPrivileged ? t.recordCollection : t.submitPayment}
           </h2>
           <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {isCommitteeOrAdmin && (
+            {canActPrivileged && (
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Member *
@@ -594,7 +603,7 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
             ))}
           </div>
         ) : (
-          isCommitteeOrAdmin && (
+          canActPrivileged && (
             <div className="flex items-center gap-2">
               <input
                 type="month"
@@ -687,7 +696,7 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
                             </button>
                           ))}
 
-                          {p.status === 'pending' && isCommitteeOrAdmin && (
+                          {p.status === 'pending' && canActPrivileged && (
                             <>
                               {p.canApprove && (
                                 <button
@@ -715,7 +724,7 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
                             </>
                           )}
 
-                          {isAdmin &&
+                          {canActAdmin &&
                             (p.canDeleteDuplicate ||
                               ['pending', 'approved', 'rejected'].includes(p.status)) && (
                               <button

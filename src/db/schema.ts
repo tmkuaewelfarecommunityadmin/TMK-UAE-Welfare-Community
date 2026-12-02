@@ -394,6 +394,19 @@ export const siteSettings = pgTable('site_settings', {
   heroSubtitleTa: text('hero_subtitle_ta').notNull(),
   highlights: jsonb('highlights').$type<LandingHighlight[]>().notNull().default([]),
   sliderPhotos: jsonb('slider_photos').$type<LandingSlidePhoto[]>().notNull().default([]),
+  maxPublicAssistanceInr: integer('max_public_assistance_inr').notNull().default(25000),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedBy: uuid('updated_by'),
+});
+
+// 19. Streets (Admin-managed bilingual list with active/inactive status)
+export const streets = pgTable('streets', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  nameEn: text('name_en').notNull().unique(),
+  nameTa: text('name_ta').notNull(),
+  status: text('status').notNull().default('active'), // 'active' | 'inactive'
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  createdBy: uuid('created_by'),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   updatedBy: uuid('updated_by'),
 });

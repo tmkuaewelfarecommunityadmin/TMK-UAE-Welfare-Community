@@ -10,6 +10,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { apiFetch } from '../../shared/api/client';
+import { SsoRequiredBanner } from '../../shared/components/SsoRequiredBanner';
 import type { Language } from '../../shared/i18n/translations';
 import { translations } from '../../shared/i18n/translations';
 import {
@@ -18,13 +19,16 @@ import {
   type LandingSlidePhoto,
   type SiteConfig,
 } from '../../shared/siteConfig';
+import type { UserSession } from '../dashboard/DashboardView';
 
 export const LandingDesignView: React.FC<{
+  user: UserSession;
   lang: Language;
   siteConfig: SiteConfig | null;
   onConfigUpdated: (config: SiteConfig) => void;
-}> = ({ lang, siteConfig, onConfigUpdated }) => {
+}> = ({ user, lang, siteConfig, onConfigUpdated }) => {
   const t = translations[lang];
+  const isSso = user.authMethod === 'sso';
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const slidesInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -35,6 +39,9 @@ export const LandingDesignView: React.FC<{
   const [heroBadgeTa, setHeroBadgeTa] = useState(siteConfig?.heroBadgeTa || '');
   const [heroSubtitleEn, setHeroSubtitleEn] = useState(siteConfig?.heroSubtitleEn || '');
   const [heroSubtitleTa, setHeroSubtitleTa] = useState(siteConfig?.heroSubtitleTa || '');
+  const [maxPublicAssistanceInr, setMaxPublicAssistanceInr] = useState<string>(
+    String(siteConfig?.maxPublicAssistanceInr ?? 25000)
+  );
   const [sliderPhotos, setSliderPhotos] = useState<LandingSlidePhoto[]>(
     siteConfig?.sliderPhotos || []
   );
@@ -53,6 +60,7 @@ export const LandingDesignView: React.FC<{
     setHeroBadgeTa(siteConfig.heroBadgeTa || '');
     setHeroSubtitleEn(siteConfig.heroSubtitleEn);
     setHeroSubtitleTa(siteConfig.heroSubtitleTa);
+    setMaxPublicAssistanceInr(String(siteConfig.maxPublicAssistanceInr ?? 25000));
     setSliderPhotos(siteConfig.sliderPhotos || []);
     setHighlights(siteConfig.highlights || []);
   }, [siteConfig]);
@@ -130,6 +138,16 @@ export const LandingDesignView: React.FC<{
     setError(null);
     setNotice(null);
     try {
+      const parsedLimit = Number(maxPublicAssistanceInr);
+      if (!Number.isInteger(parsedLimit) || parsedLimit < 1) {
+        setError(
+          lang === 'ta'
+            ? 'பொது உதவி வரம்பு சரியான முழு எண்ணாக இருக்க வேண்டும்.'
+            : 'Max public assistance limit must be a positive whole number in INR.'
+        );
+        setSaving(false);
+        return;
+      }
       const res = await apiFetch<{ config: SiteConfig }>('/api/admin/site-config', {
         method: 'PUT',
         body: JSON.stringify({
@@ -140,6 +158,7 @@ export const LandingDesignView: React.FC<{
           heroBadgeTa,
           heroSubtitleEn,
           heroSubtitleTa,
+          maxPublicAssistanceInr: parsedLimit,
           sliderPhotos,
           highlights,
         }),
@@ -163,13 +182,15 @@ export const LandingDesignView: React.FC<{
         </h1>
         <button
           type="submit"
-          disabled={saving}
+          disabled={saving || !isSso}
           className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-emerald-800 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-60"
         >
           <Save className="h-4 w-4" />
           <span>{saving ? t.loading : t.save}</span>
         </button>
       </div>
+
+      {!isSso && <SsoRequiredBanner lang={lang} />}
 
       {notice && (
         <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
@@ -312,6 +333,23 @@ export const LandingDesignView: React.FC<{
               onChange={(e) => setHeroSubtitleTa(e.target.value)}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
             />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+              {t.maxPublicAssistanceLabel} *
+            </label>
+            <input
+              type="number"
+              min="1"
+              max="10000000"
+              step="1"
+              required
+              value={maxPublicAssistanceInr}
+              onChange={(e) => setMaxPublicAssistanceInr(e.target.value)}
+              placeholder="25000"
+              className="w-full max-w-xs rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
+            />
+            <p className="mt-1 text-[11px] text-slate-500">{t.maxPublicAssistanceHint}</p>
           </div>
         </div>
       </section>
