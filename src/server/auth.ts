@@ -20,6 +20,7 @@ export interface AuthContext {
   preferredLanguage: 'en' | 'ta';
   roles: RoleCode[];
   authMethod: 'sso' | 'password';
+  authTime?: number;
 }
 
 export interface AuthedRequest extends Request {
@@ -86,8 +87,10 @@ async function provisionInitialOwner(uid: string, email: string, displayName?: s
       })
       .returning();
 
-    const allRoles = await tx.select().from(roles);
-    for (const r of allRoles) {
+    const bootstrapRoleCodes: RoleCode[] = ['admin', 'member'];
+    const roleRows = await tx.select().from(roles);
+    for (const r of roleRows) {
+      if (!bootstrapRoleCodes.includes(r.code as RoleCode)) continue;
       await tx
         .insert(memberRoles)
         .values({
@@ -102,15 +105,22 @@ async function provisionInitialOwner(uid: string, email: string, displayName?: s
       actorUserId: createdAccount.id,
       actorMemberId: createdMember.id,
       actorUsername: createdAccount.username,
-      actorRoleCodes: allRoles.map((r) => r.code),
+      actorRoleCodes: bootstrapRoleCodes,
       entityType: 'user_account',
       entityId: createdAccount.id,
       action: 'owner_bootstrap_provisioned',
-      newValues: { username: 'admin', memberNumber: 'M-0001' },
+      newValues: { username: 'admin', memberNumber: 'M-0001', roles: bootstrapRoleCodes },
     });
 
     return createdAccount.id;
   });
+}
+
+export function canLinkVerifiedFirebaseEmail(decoded: {
+  email?: string | null;
+  email_verified?: boolean;
+}): boolean {
+  return Boolean(decoded.email && decoded.email_verified === true);
 }
 
 export async function resolveAuthFromToken(token: string): Promise<AuthContext | { error: string; status: number }> {
@@ -132,6 +142,9 @@ export async function resolveAuthFromToken(token: string): Promise<AuthContext |
     }
     if (account.status !== 'active') {
       return { error: 'Access denied: Account is disabled.', status: 403 };
+    }
+    if ((account.tokenVersion ?? 1) !== payload.ver) {
+      return { error: 'Unauthorized: Session expired after credential update.', status: 401 };
     }
     const member = account.memberId
       ? (await db.select().from(members).where(eq(members.id, account.memberId)).limit(1))[0]
@@ -165,8 +178,8 @@ export async function resolveAuthFromToken(token: string): Promise<AuthContext |
     .where(eq(userAccounts.authUserId, decoded.uid))
     .limit(1);
 
-  if (!account && decoded.email) {
-    const normalizedEmail = decoded.email.toLowerCase();
+  if (!account && canLinkVerifiedFirebaseEmail(decoded)) {
+    const normalizedEmail = decoded.email!.toLowerCase();
     const [matchedByRecovery] = await db
       .select()
       .from(userAccounts)
@@ -174,13 +187,29 @@ export async function resolveAuthFromToken(token: string): Promise<AuthContext |
       .limit(1);
 
     if (matchedByRecovery) {
+      if (matchedByRecovery.authUserId && matchedByRecovery.authUserId !== decoded.uid) {
+        return {
+          error: 'Account is already linked to a different Google identity.',
+          status: 403,
+        };
+      }
       const [updated] = await db
         .update(userAccounts)
         .set({ authUserId: decoded.uid, lastLoginAt: new Date(), updatedAt: new Date() })
         .where(eq(userAccounts.id, matchedByRecovery.id))
         .returning();
       account = updated;
-    } else if (normalizedEmail === INITIAL_OWNER_EMAIL.toLowerCase()) {
+      await recordAudit(db, {
+        actorUserId: updated.id,
+        actorMemberId: updated.memberId,
+        actorUsername: updated.username,
+        actorRoleCodes: ['sso'],
+        entityType: 'user_account',
+        entityId: updated.id,
+        action: 'sso_account_linked',
+        newValues: { linkedByVerifiedEmail: true },
+      });
+    } else if (INITIAL_OWNER_EMAIL && normalizedEmail === INITIAL_OWNER_EMAIL.toLowerCase()) {
       const newId = await provisionInitialOwner(decoded.uid, normalizedEmail, decoded.name);
       const [ownerAccount] = await db
         .select()
@@ -194,7 +223,7 @@ export async function resolveAuthFromToken(token: string): Promise<AuthContext |
   if (!account) {
     return {
       error:
-        'Account not provisioned. Public registration is disabled; contact your Village Fund Administrator.',
+        'Account not provisioned or email unverified. Public registration is disabled; contact your Village Fund Administrator.',
       status: 403,
     };
   }
@@ -219,6 +248,7 @@ export async function resolveAuthFromToken(token: string): Promise<AuthContext |
     preferredLanguage: account.preferredLanguage === 'ta' ? 'ta' : 'en',
     roles: assignedRoles,
     authMethod: 'sso',
+    authTime: typeof decoded.auth_time === 'number' ? decoded.auth_time : undefined,
   };
 }
 

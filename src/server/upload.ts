@@ -1,0 +1,157 @@
+export const ALLOWED_ATTACHMENT_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'application/pdf',
+]);
+
+export const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024; // 2 MB
+export const MAX_AVATAR_BYTES = 1 * 1024 * 1024; // 1 MB
+export const MAX_SLIDE_BYTES = 1536 * 1024; // 1.5 MB
+
+const STRICT_BASE64_REGEX = /^[A-Za-z0-9+/]+={0,2}$/;
+
+export function detectBinaryMimeType(buf: Buffer): string | null {
+  if (buf.length < 4) return null;
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+
+  // WEBP: RIFF....WEBP
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+
+  // PDF: %PDF-
+  if (buf.length >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-') {
+    return 'application/pdf';
+  }
+
+  return null;
+}
+
+export function sanitizeUploadFileName(rawName: unknown): string {
+  const base = String(rawName || 'proof')
+    .replace(/[/\\]+/g, '_')
+    .replace(/\.\.+/g, '_')
+    .replace(/[^a-zA-Z0-9._ -]/g, '_')
+    .trim()
+    .slice(0, 140);
+  return base || 'proof';
+}
+
+function decodeStrictBase64(rawBase64: string): Buffer {
+  const normalized = rawBase64.replace(/\s+/g, '');
+  if (!normalized || normalized.length % 4 !== 0 || !STRICT_BASE64_REGEX.test(normalized)) {
+    throw new Error('Uploaded file data is malformed base64.');
+  }
+  const buf = Buffer.from(normalized, 'base64');
+  if (buf.length === 0) {
+    throw new Error('Uploaded file cannot be empty.');
+  }
+  return buf;
+}
+
+export function validateAttachmentPayload(att: unknown): {
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  fileDataBase64: string;
+} | null {
+  if (!att || typeof att !== 'object') return null;
+  const obj = att as Record<string, unknown>;
+  const fileName = sanitizeUploadFileName(obj.fileName);
+  const declaredMime = String(obj.mimeType || '').trim().toLowerCase();
+  const rawBase64 = String(obj.fileDataBase64 || '');
+  const cleanBase64 = rawBase64.includes(',') ? rawBase64.split(',')[1] : rawBase64;
+
+  if (!ALLOWED_ATTACHMENT_MIME_TYPES.has(declaredMime)) {
+    throw new Error('Unsupported attachment type. Allowed: PNG, JPG, WEBP, PDF.');
+  }
+
+  const buf = decodeStrictBase64(cleanBase64);
+  if (buf.length > MAX_ATTACHMENT_BYTES) {
+    throw new Error('Attachment must be non-empty and under 2 MB.');
+  }
+
+  const detectedMime = detectBinaryMimeType(buf);
+  if (!detectedMime || !ALLOWED_ATTACHMENT_MIME_TYPES.has(detectedMime)) {
+    throw new Error('Uploaded file signature does not match a valid PNG, JPG, WEBP, or PDF.');
+  }
+  if (detectedMime !== declaredMime) {
+    throw new Error('Uploaded file content does not match its declared file type.');
+  }
+
+  return {
+    fileName,
+    mimeType: detectedMime,
+    sizeBytes: buf.length,
+    fileDataBase64: buf.toString('base64'),
+  };
+}
+
+export function validateAvatarDataUrl(raw: unknown): string | null {
+  if (raw === null || raw === '') return null;
+  if (typeof raw !== 'string') {
+    throw new Error('Invalid avatar payload.');
+  }
+  const match = raw.trim().match(/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)$/);
+  if (!match) {
+    throw new Error('Avatar photo must be a valid PNG, JPG, or WEBP image.');
+  }
+  const declaredMime = `image/${match[1]}`;
+  const buf = decodeStrictBase64(match[2]);
+  if (buf.length > MAX_AVATAR_BYTES) {
+    throw new Error('Avatar photo must be non-empty and under 1 MB.');
+  }
+  const detectedMime = detectBinaryMimeType(buf);
+  if (detectedMime !== declaredMime) {
+    throw new Error('Avatar photo binary signature does not match PNG, JPG, or WEBP.');
+  }
+  return `data:${detectedMime};base64,${buf.toString('base64')}`;
+}
+
+export function validateSlideImageUrl(raw: unknown): string {
+  if (typeof raw !== 'string' || !raw.trim()) {
+    throw new Error('Slide image is required.');
+  }
+  const trimmed = raw.trim();
+  if (/^\/slides\/[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp)$/.test(trimmed)) {
+    return trimmed;
+  }
+  const match = trimmed.match(/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)$/);
+  if (!match) {
+    throw new Error('Slide images must be valid PNG, JPG, or WEBP files.');
+  }
+  const declaredMime = `image/${match[1]}`;
+  const buf = decodeStrictBase64(match[2]);
+  if (buf.length > MAX_SLIDE_BYTES) {
+    throw new Error('Each slider photo must be under 1.5 MB.');
+  }
+  const detectedMime = detectBinaryMimeType(buf);
+  if (detectedMime !== declaredMime) {
+    throw new Error('Slide image binary signature does not match PNG, JPG, or WEBP.');
+  }
+  return `data:${detectedMime};base64,${buf.toString('base64')}`;
+}

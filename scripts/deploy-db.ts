@@ -32,17 +32,15 @@ function runSchemaPush(): void {
 }
 
 async function verifyDefaultAdmin(): Promise<void> {
-  const [account] = await db
-    .select()
-    .from(userAccounts)
-    .where(
-      sql`LOWER(${userAccounts.username}) = ${DEFAULT_ADMIN_USERNAME} OR LOWER(${userAccounts.recoveryEmail}) = ${INITIAL_OWNER_EMAIL}`
-    )
-    .limit(1);
+  const accountCondition = INITIAL_OWNER_EMAIL
+    ? sql`LOWER(${userAccounts.username}) = ${DEFAULT_ADMIN_USERNAME} OR LOWER(${userAccounts.recoveryEmail}) = ${INITIAL_OWNER_EMAIL}`
+    : sql`LOWER(${userAccounts.username}) = ${DEFAULT_ADMIN_USERNAME}`;
+
+  const [account] = await db.select().from(userAccounts).where(accountCondition).limit(1);
 
   if (!account) {
     throw new Error(
-      `Verification failed: default admin account (${DEFAULT_ADMIN_USERNAME} / ${INITIAL_OWNER_EMAIL}) was not created.`
+      `Verification failed: default admin account (${DEFAULT_ADMIN_USERNAME}) was not created.`
     );
   }
   if (account.status !== 'active') {
@@ -50,9 +48,9 @@ async function verifyDefaultAdmin(): Promise<void> {
       `Verification failed: default admin account (${account.username}) status is '${account.status}', expected 'active'.`
     );
   }
-  if (!account.passwordHash) {
+  if (!account.passwordHash && !account.recoveryEmail) {
     throw new Error(
-      `Verification failed: default admin account (${account.username}) has no password hash configured.`
+      `Verification failed: default admin account (${account.username}) has neither passwordHash nor recoveryEmail configured. Set SEED_ADMIN_PASSWORD or SEED_ADMIN_EMAIL.`
     );
   }
   if (!account.memberId) {

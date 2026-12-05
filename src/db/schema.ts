@@ -62,6 +62,7 @@ export const userAccounts = pgTable('user_accounts', {
   preferredLanguage: text('preferred_language').notNull().default('en'), // 'en' | 'ta'
   resetTokenHash: text('reset_token_hash'),
   resetTokenExpiresAt: timestamp('reset_token_expires_at', { withTimezone: true }),
+  tokenVersion: integer('token_version').notNull().default(1),
   status: text('status').notNull().default('active'), // 'active' | 'disabled'
   lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
@@ -409,6 +410,14 @@ export const streets = pgTable('streets', {
   createdBy: uuid('created_by'),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   updatedBy: uuid('updated_by'),
+});
+
+// 20. Distributed Rate-Limit Buckets (shared across server instances)
+export const rateLimitBuckets = pgTable('rate_limit_buckets', {
+  bucketKey: text('bucket_key').primaryKey(),
+  windowStart: timestamp('window_start', { withTimezone: true }).defaultNow().notNull(),
+  hitCount: integer('hit_count').notNull().default(1),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
 // Relations

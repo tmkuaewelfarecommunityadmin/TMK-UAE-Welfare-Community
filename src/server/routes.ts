@@ -32,11 +32,11 @@ import {
   type RoleCode,
 } from './auth.ts';
 import {
-  checkRateLimit,
   generateRandomToken,
   hashPassword,
   sha256Hex,
   signSessionToken,
+  timingSafeEqualHex,
   verifyPassword,
 } from './crypto.ts';
 import {
@@ -45,10 +45,16 @@ import {
   postBalancedTransaction,
   toMinorUnits,
 } from './ledger.ts';
-import { ensureReferenceData } from './seed.ts';
+import { checkDistributedRateLimit, validateSafeOutboundWebhookUrl } from './rateLimit.ts';
+import { DEFAULT_ADMIN_USERNAME, ensureReferenceData } from './seed.ts';
+import {
+  detectBinaryMimeType,
+  sanitizeUploadFileName,
+  validateAttachmentPayload,
+  validateAvatarDataUrl,
+  validateSlideImageUrl,
+} from './upload.ts';
 
-const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'application/pdf']);
-const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024; // 2 MB
 const DEFAULT_AED_TO_INR_REPORTING_RATE = 22.5;
 
 function getClientIp(req: express.Request): string {
@@ -64,80 +70,15 @@ function isValidUuid(val: unknown): val is string {
   return typeof val === 'string' && UUID_REGEX.test(val.trim());
 }
 
+const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+function isValidIsoDate(val: unknown): val is string {
+  return typeof val === 'string' && ISO_DATE_REGEX.test(val.trim());
+}
+
 function sanitizeCsvCell(val: unknown): string {
   const s = val == null ? '' : String(val);
   const neutralized = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
   return `"${neutralized.replace(/"/g, '""')}"`;
-}
-
-function validateAttachmentPayload(att: unknown): {
-  fileName: string;
-  mimeType: string;
-  sizeBytes: number;
-  fileDataBase64: string;
-} | null {
-  if (!att || typeof att !== 'object') return null;
-  const obj = att as Record<string, unknown>;
-  const fileName = String(obj.fileName || 'proof').slice(0, 140);
-  const mimeType = String(obj.mimeType || '');
-  const rawBase64 = String(obj.fileDataBase64 || '');
-  const cleanBase64 = rawBase64.includes(',') ? rawBase64.split(',')[1] : rawBase64;
-  if (!ALLOWED_MIME_TYPES.has(mimeType)) {
-    throw new Error('Unsupported attachment type. Allowed: PNG, JPG, WEBP, PDF.');
-  }
-  const buf = Buffer.from(cleanBase64, 'base64');
-  if (buf.length === 0 || buf.length > MAX_ATTACHMENT_BYTES) {
-    throw new Error('Attachment must be non-empty and under 2 MB.');
-  }
-  return {
-    fileName,
-    mimeType,
-    sizeBytes: buf.length,
-    fileDataBase64: cleanBase64,
-  };
-}
-
-const MAX_AVATAR_BYTES = 1 * 1024 * 1024; // 1 MB
-
-function validateAvatarDataUrl(raw: unknown): string | null {
-  if (raw === null || raw === '') return null;
-  if (typeof raw !== 'string') {
-    throw new Error('Invalid avatar payload.');
-  }
-  const match = raw.trim().match(/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/);
-  if (!match) {
-    throw new Error('Avatar photo must be a valid PNG, JPG, or WEBP image.');
-  }
-  const subtype = match[1];
-  const base64Body = match[2];
-  const buf = Buffer.from(base64Body, 'base64');
-  if (buf.length === 0 || buf.length > MAX_AVATAR_BYTES) {
-    throw new Error('Avatar photo must be non-empty and under 1 MB.');
-  }
-  return `data:image/${subtype};base64,${buf.toString('base64')}`;
-}
-
-const MAX_SLIDE_BYTES = 1536 * 1024; // 1.5 MB
-
-function validateSlideImageUrl(raw: unknown): string {
-  if (typeof raw !== 'string' || !raw.trim()) {
-    throw new Error('Slide image is required.');
-  }
-  const trimmed = raw.trim();
-  if (/^\/slides\/[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp)$/.test(trimmed)) {
-    return trimmed;
-  }
-  const match = trimmed.match(/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/);
-  if (!match) {
-    throw new Error('Slide images must be valid PNG, JPG, or WEBP files.');
-  }
-  const subtype = match[1];
-  const base64Body = match[2];
-  const buf = Buffer.from(base64Body, 'base64');
-  if (buf.length === 0 || buf.length > MAX_SLIDE_BYTES) {
-    throw new Error('Each slider photo must be under 1.5 MB.');
-  }
-  return `data:image/${subtype};base64,${buf.toString('base64')}`;
 }
 
 export function createApiRouter(): express.Router {
@@ -165,12 +106,115 @@ export function createApiRouter(): express.Router {
   });
 
   // ============================================================================
-  // 1. AUTHENTICATION & PASSWORD LIFECYCLE
+  // 1. AUTHENTICATION, FIRST-RUN ADMIN SETUP & PASSWORD LIFECYCLE
   // ============================================================================
+  router.get('/auth/setup-status', async (_req, res) => {
+    try {
+      await ensureReferenceData();
+      const envPasswordConfigured = Boolean((process.env.SEED_ADMIN_PASSWORD || '').trim());
+      if (envPasswordConfigured) {
+        return res.json({ requiresAdminSetup: false, adminUsername: DEFAULT_ADMIN_USERNAME });
+      }
+      const [adminAccount] = await db
+        .select({
+          id: userAccounts.id,
+          username: userAccounts.username,
+          hasPassword: sql<boolean>`${userAccounts.passwordHash} IS NOT NULL`,
+        })
+        .from(userAccounts)
+        .where(sql`LOWER(${userAccounts.username}) = ${DEFAULT_ADMIN_USERNAME}`)
+        .limit(1);
+
+      return res.json({
+        requiresAdminSetup: Boolean(adminAccount && !adminAccount.hasPassword),
+        adminUsername: adminAccount?.username || DEFAULT_ADMIN_USERNAME,
+      });
+    } catch (error) {
+      console.error('Setup status check failed:', error);
+      return res.status(500).json({ error: 'Failed to verify setup status.' });
+    }
+  });
+
+  router.post('/auth/setup-admin', async (req, res) => {
+    try {
+      const ip = getClientIp(req);
+      if (!(await checkDistributedRateLimit(`setup-admin:${ip}`, 10, 15 * 60_000))) {
+        return res.status(429).json({ error: 'Too many setup attempts. Please wait and retry.' });
+      }
+      if ((process.env.SEED_ADMIN_PASSWORD || '').trim()) {
+        return res.status(409).json({
+          error: 'Initial admin setup is disabled because SEED_ADMIN_PASSWORD is configured.',
+        });
+      }
+      await ensureReferenceData();
+
+      const newPassword = String(req.body?.newPassword || '');
+      const recoveryEmail = String(req.body?.recoveryEmail || '').trim().toLowerCase() || null;
+      if (newPassword.length < 8 || newPassword.length > 128) {
+        return res.status(400).json({ error: 'Admin password must be 8 to 128 characters.' });
+      }
+      if (recoveryEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recoveryEmail)) {
+        return res.status(400).json({ error: 'Please provide a valid recovery email address.' });
+      }
+
+      const claimed = await db.transaction(async (tx) => {
+        const locked = await tx.execute(
+          sql`SELECT id, member_id, username, password_hash, recovery_email FROM user_accounts WHERE LOWER(username) = ${DEFAULT_ADMIN_USERNAME} FOR UPDATE`
+        );
+        const row = locked.rows[0] as Record<string, any> | undefined;
+        if (!row) {
+          throw Object.assign(new Error('Default admin record unavailable.'), { statusCode: 404 });
+        }
+        if (row.password_hash) {
+          throw Object.assign(new Error('Initial admin password has already been claimed.'), {
+            statusCode: 409,
+          });
+        }
+
+        const nextRecovery = row.recovery_email || recoveryEmail;
+        await tx
+          .update(userAccounts)
+          .set({
+            passwordHash: hashPassword(newPassword),
+            recoveryEmail: nextRecovery,
+            tokenVersion: sql`${userAccounts.tokenVersion} + 1`,
+            updatedAt: new Date(),
+          })
+          .where(eq(userAccounts.id, row.id));
+
+        if (row.member_id && recoveryEmail) {
+          await tx
+            .update(members)
+            .set({ email: recoveryEmail, updatedAt: new Date() })
+            .where(and(eq(members.id, row.member_id), sql`${members.email} IS NULL`));
+        }
+
+        await recordAudit(tx, {
+          actorUserId: row.id,
+          actorMemberId: row.member_id,
+          actorUsername: row.username,
+          actorRoleCodes: ['admin'],
+          entityType: 'user_account',
+          entityId: row.id,
+          action: 'first_run_admin_password_claimed',
+          newValues: { hasRecoveryEmail: Boolean(nextRecovery) },
+        });
+
+        return row.username as string;
+      });
+
+      return res.json({ ok: true, username: claimed });
+    } catch (error: any) {
+      return res
+        .status(error.statusCode || 500)
+        .json({ error: error.message || 'Unable to complete initial admin setup.' });
+    }
+  });
+
   router.post('/auth/login', async (req, res) => {
     try {
       const ip = getClientIp(req);
-      if (!checkRateLimit(`login:${ip}`, 15, 60_000)) {
+      if (!(await checkDistributedRateLimit(`login:${ip}`, 15, 60_000))) {
         return res.status(429).json({ error: 'Too many login attempts. Please wait a minute.' });
       }
       await ensureReferenceData();
@@ -179,6 +223,9 @@ export function createApiRouter(): express.Router {
       const password = String(req.body?.password || '');
       if (!username || !password) {
         return res.status(400).json({ error: 'Username and password are required.' });
+      }
+      if (!(await checkDistributedRateLimit(`login-user:${username}`, 10, 60_000))) {
+        return res.status(429).json({ error: 'Too many login attempts. Please wait a minute.' });
       }
 
       const [account] = await db
@@ -201,7 +248,12 @@ export function createApiRouter(): express.Router {
         .set({ lastLoginAt: new Date(), updatedAt: new Date() })
         .where(eq(userAccounts.id, account.id));
 
-      const token = signSessionToken(account.id, account.username);
+      const token = signSessionToken(
+        account.id,
+        account.username,
+        60 * 60 * 12,
+        account.tokenVersion ?? 1
+      );
       const roleRows = account.memberId
         ? await db
             .select({ code: roles.code })
@@ -247,17 +299,20 @@ export function createApiRouter(): express.Router {
   router.post('/auth/forgot-password', async (req, res) => {
     try {
       const ip = getClientIp(req);
-      if (!checkRateLimit(`forgot:${ip}`, 10, 15 * 60_000)) {
+      if (!(await checkDistributedRateLimit(`forgot-ip:${ip}`, 10, 15 * 60_000))) {
         return res.status(429).json({ error: 'Too many requests. Please try again later.' });
       }
       const identifier = String(req.body?.identifier || '').trim().toLowerCase();
       if (!identifier) {
         return res.status(400).json({ error: 'Username or recovery email is required.' });
       }
+      if (!(await checkDistributedRateLimit(`forgot-id:${identifier}`, 3, 15 * 60_000))) {
+        return res.status(429).json({ error: 'Too many recovery attempts. Please try again later.' });
+      }
 
       // Always return non-enumerating message (TC-AUTH-006)
       const genericMsg =
-        'If an active account matches that username or recovery email, a recovery request has been logged. Please contact your Village Fund Administrator if you do not have a verified recovery email.';
+        'If an active account matches that username or recovery email, a recovery request has been logged. Contact your Village Fund Administrator for a one-time reset token if email delivery is not configured.';
 
       const [account] = await db
         .select()
@@ -269,14 +324,38 @@ export function createApiRouter(): express.Router {
 
       if (account && account.status === 'active') {
         const rawReset = generateRandomToken('RST');
+        const expiresAt = new Date(Date.now() + 30 * 60_000);
         await db
           .update(userAccounts)
           .set({
             resetTokenHash: sha256Hex(rawReset),
-            resetTokenExpiresAt: new Date(Date.now() + 30 * 60_000),
+            resetTokenExpiresAt: expiresAt,
             updatedAt: new Date(),
           })
           .where(eq(userAccounts.id, account.id));
+
+        let deliveredViaWebhook = false;
+        const webhookUrl = process.env.PASSWORD_RESET_WEBHOOK_URL
+          ? validateSafeOutboundWebhookUrl(process.env.PASSWORD_RESET_WEBHOOK_URL)
+          : null;
+        if (webhookUrl && account.recoveryEmail) {
+          try {
+            const resp = await fetch(webhookUrl.toString(), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                username: account.username,
+                recoveryEmail: account.recoveryEmail,
+                resetToken: rawReset,
+                expiresAt: expiresAt.toISOString(),
+              }),
+              signal: AbortSignal.timeout(5000),
+            });
+            deliveredViaWebhook = resp.ok;
+          } catch (deliveryErr) {
+            console.error('Password reset webhook delivery failed:', deliveryErr);
+          }
+        }
 
         await recordAudit(db, {
           actorUserId: account.id,
@@ -286,7 +365,10 @@ export function createApiRouter(): express.Router {
           entityType: 'user_account',
           entityId: account.id,
           action: 'password_reset_requested',
-          newValues: { hasRecoveryEmail: Boolean(account.recoveryEmail) },
+          newValues: {
+            hasRecoveryEmail: Boolean(account.recoveryEmail),
+            deliveryMode: deliveredViaWebhook ? 'webhook' : 'admin_assisted',
+          },
         });
       }
 
@@ -299,13 +381,21 @@ export function createApiRouter(): express.Router {
 
   router.post('/auth/reset-password', async (req, res) => {
     try {
+      const ip = getClientIp(req);
+      if (!(await checkDistributedRateLimit(`reset-ip:${ip}`, 8, 15 * 60_000))) {
+        return res.status(429).json({ error: 'Too many reset attempts. Please try again later.' });
+      }
+
       const username = String(req.body?.username || '').trim().toLowerCase();
-      const resetToken = String(req.body?.resetToken || '').trim();
+      const resetToken = String(req.body?.resetToken || '').trim().toUpperCase();
       const newPassword = String(req.body?.newPassword || '');
-      if (!username || !resetToken || newPassword.length < 8) {
-        return res
-          .status(400)
-          .json({ error: 'Valid username, reset token, and password (min 8 chars) are required.' });
+      if (!username || !resetToken || newPassword.length < 8 || newPassword.length > 128) {
+        return res.status(400).json({
+          error: 'Valid username, reset token, and password (8 to 128 chars) are required.',
+        });
+      }
+      if (!(await checkDistributedRateLimit(`reset-user:${username}`, 5, 15 * 60_000))) {
+        return res.status(429).json({ error: 'Too many reset attempts for this account.' });
       }
 
       const [account] = await db
@@ -314,13 +404,14 @@ export function createApiRouter(): express.Router {
         .where(sql`LOWER(${userAccounts.username}) = ${username}`)
         .limit(1);
 
-      if (
-        !account ||
-        !account.resetTokenHash ||
-        !account.resetTokenExpiresAt ||
-        account.resetTokenExpiresAt.getTime() < Date.now() ||
-        account.resetTokenHash !== sha256Hex(resetToken)
-      ) {
+      const candidateHash = sha256Hex(resetToken);
+      const tokenMatches =
+        Boolean(account?.resetTokenHash) &&
+        Boolean(account?.resetTokenExpiresAt) &&
+        account!.resetTokenExpiresAt!.getTime() >= Date.now() &&
+        timingSafeEqualHex(account!.resetTokenHash!, candidateHash);
+
+      if (!account || account.status !== 'active' || !tokenMatches) {
         return res.status(400).json({ error: 'Invalid or expired reset token.' });
       }
 
@@ -330,6 +421,7 @@ export function createApiRouter(): express.Router {
           passwordHash: hashPassword(newPassword),
           resetTokenHash: null,
           resetTokenExpiresAt: null,
+          tokenVersion: sql`${userAccounts.tokenVersion} + 1`,
           updatedAt: new Date(),
         })
         .where(eq(userAccounts.id, account.id));
@@ -514,14 +606,53 @@ export function createApiRouter(): express.Router {
   router.post('/auth/change-password', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const auth = req.auth!;
-      const newPassword = String(req.body?.newPassword || '');
-      if (newPassword.length < 8) {
-        return res.status(400).json({ error: 'New password must be at least 8 characters.' });
+      if (!(await checkDistributedRateLimit(`change-pwd:${auth.userAccountId}`, 10, 15 * 60_000))) {
+        return res.status(429).json({ error: 'Too many password change attempts. Try again later.' });
       }
+
+      const currentPassword = String(req.body?.currentPassword || '');
+      const newPassword = String(req.body?.newPassword || '');
+      if (newPassword.length < 8 || newPassword.length > 128) {
+        return res.status(400).json({ error: 'New password must be 8 to 128 characters.' });
+      }
+
+      const [account] = await db
+        .select()
+        .from(userAccounts)
+        .where(eq(userAccounts.id, auth.userAccountId))
+        .limit(1);
+      if (!account) {
+        return res.status(404).json({ error: 'Account not found.' });
+      }
+
+      if (account.passwordHash) {
+        if (!currentPassword || !verifyPassword(currentPassword, account.passwordHash)) {
+          return res.status(401).json({ error: 'Current password is incorrect.' });
+        }
+        if (currentPassword === newPassword) {
+          return res.status(400).json({ error: 'New password must differ from current password.' });
+        }
+      } else if (auth.authMethod !== 'sso') {
+        return res.status(403).json({
+          error: 'Setting an initial password requires an authenticated Google SSO session.',
+          code: 'SSO_REQUIRED',
+        });
+      } else {
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        if (typeof auth.authTime !== 'number' || nowSeconds - auth.authTime > 15 * 60) {
+          return res.status(403).json({
+            error: 'Please re-authenticate with Google SSO within the last 15 minutes before setting a password.',
+            code: 'REAUTH_REQUIRED',
+          });
+        }
+      }
+
+      const nextTokenVersion = (account.tokenVersion ?? 1) + 1;
       await db
         .update(userAccounts)
         .set({
           passwordHash: hashPassword(newPassword),
+          tokenVersion: nextTokenVersion,
           updatedAt: new Date(),
           updatedBy: auth.userAccountId,
         })
@@ -537,7 +668,12 @@ export function createApiRouter(): express.Router {
         action: 'password_changed',
       });
 
-      return res.json({ ok: true });
+      const refreshedToken =
+        auth.authMethod === 'password'
+          ? signSessionToken(account.id, account.username, 60 * 60 * 12, nextTokenVersion)
+          : undefined;
+
+      return res.json({ ok: true, ...(refreshedToken ? { token: refreshedToken } : {}) });
     } catch (error) {
       console.error('Change password error:', error);
       return res.status(500).json({ error: 'Failed to change password.' });
@@ -718,7 +854,7 @@ export function createApiRouter(): express.Router {
   router.post('/public/assistance', async (req, res) => {
     try {
       const ip = getClientIp(req);
-      if (!checkRateLimit(`public-asst:${ip}`, 5, 15 * 60_000)) {
+      if (!(await checkDistributedRateLimit(`public-asst:${ip}`, 5, 15 * 60_000))) {
         return res.status(429).json({ error: 'Rate limit exceeded. Please try again later.' });
       }
       await ensureReferenceData();
@@ -898,7 +1034,7 @@ export function createApiRouter(): express.Router {
   router.post('/public/assistance/track', async (req, res) => {
     try {
       const ip = getClientIp(req);
-      if (!checkRateLimit(`public-track:${ip}`, 20, 15 * 60_000)) {
+      if (!(await checkDistributedRateLimit(`public-track:${ip}`, 20, 15 * 60_000))) {
         return res.status(429).json({ error: 'Rate limit exceeded. Try again later.' });
       }
       const requestNumber = String(req.body?.requestNumber || '').trim().toUpperCase();
@@ -922,7 +1058,11 @@ export function createApiRouter(): express.Router {
         .where(eq(assistanceRequests.requestNumber, requestNumber))
         .limit(1);
 
-      if (!found || !found.publicTrackingTokenHash || found.publicTrackingTokenHash !== sha256Hex(trackingToken)) {
+      if (
+        !found ||
+        !found.publicTrackingTokenHash ||
+        !timingSafeEqualHex(found.publicTrackingTokenHash, sha256Hex(trackingToken))
+      ) {
         return res.status(404).json({ error: 'No matching assistance request found.' });
       }
 
@@ -1486,7 +1626,10 @@ export function createApiRouter(): express.Router {
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
-        const memberId = String(req.params.id);
+        const memberId = String(req.params.id || '').trim();
+        if (!isValidUuid(memberId)) {
+          return res.status(400).json({ error: 'Invalid member ID.' });
+        }
         const body = req.body || {};
 
         const [existing] = await db.select().from(members).where(eq(members.id, memberId)).limit(1);
@@ -1595,7 +1738,10 @@ export function createApiRouter(): express.Router {
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
-        const memberId = String(req.params.id);
+        const memberId = String(req.params.id || '').trim();
+        if (!isValidUuid(memberId)) {
+          return res.status(400).json({ error: 'Invalid member ID.' });
+        }
         const username = String(req.body?.username || '').trim().toLowerCase();
         const recoveryEmail = String(req.body?.recoveryEmail || '').trim().toLowerCase() || null;
         const password = String(req.body?.password || '');
@@ -1604,8 +1750,8 @@ export function createApiRouter(): express.Router {
         if (!username || username.length < 3) {
           return res.status(400).json({ error: 'Username must be at least 3 characters.' });
         }
-        if (password && password.length < 8) {
-          return res.status(400).json({ error: 'Password must be at least 8 characters if provided.' });
+        if (password && (password.length < 8 || password.length > 128)) {
+          return res.status(400).json({ error: 'Password must be 8-128 characters if provided.' });
         }
 
         const [member] = await db.select().from(members).where(eq(members.id, memberId)).limit(1);
@@ -1621,6 +1767,7 @@ export function createApiRouter(): express.Router {
             .limit(1);
 
           if (existing) {
+            const shouldBumpTokenVersion = Boolean(password) || status === 'disabled';
             const [updated] = await tx
               .update(userAccounts)
               .set({
@@ -1628,6 +1775,9 @@ export function createApiRouter(): express.Router {
                 recoveryEmail: recoveryEmail ?? existing.recoveryEmail,
                 passwordHash: password ? hashPassword(password) : existing.passwordHash,
                 status,
+                tokenVersion: shouldBumpTokenVersion
+                  ? sql`${userAccounts.tokenVersion} + 1`
+                  : existing.tokenVersion,
                 updatedAt: new Date(),
                 updatedBy: auth.userAccountId,
               })
@@ -1701,10 +1851,17 @@ export function createApiRouter(): express.Router {
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
-        const memberId = String(req.params.id);
+        const memberId = String(req.params.id || '').trim();
+        if (!isValidUuid(memberId)) {
+          return res.status(400).json({ error: 'Invalid member ID.' });
+        }
         const requestedCodes = Array.isArray(req.body?.roles)
-          ? (req.body.roles as string[]).filter((c) =>
-              ['admin', 'committee_member', 'treasurer', 'member', 'auditor'].includes(c)
+          ? Array.from(
+              new Set(
+                (req.body.roles as string[]).filter((c) =>
+                  ['admin', 'committee_member', 'treasurer', 'member', 'auditor'].includes(c)
+                )
+              )
             )
           : [];
 
@@ -1719,6 +1876,28 @@ export function createApiRouter(): express.Router {
             .from(memberRoles)
             .innerJoin(roles, eq(memberRoles.roleId, roles.id))
             .where(eq(memberRoles.memberId, memberId));
+
+          const hadAdmin = prevRoles.some((r) => r.code === 'admin');
+          if (hadAdmin && !requestedCodes.includes('admin')) {
+            const [otherAdminsRow] = await tx
+              .select({ count: sql<number>`COUNT(*)::int` })
+              .from(memberRoles)
+              .innerJoin(roles, eq(memberRoles.roleId, roles.id))
+              .innerJoin(members, eq(memberRoles.memberId, members.id))
+              .where(
+                and(
+                  eq(roles.code, 'admin'),
+                  eq(members.status, 'active'),
+                  sql`${memberRoles.memberId} <> ${memberId}`
+                )
+              );
+            if ((otherAdminsRow?.count ?? 0) < 1) {
+              throw Object.assign(
+                new Error('Cannot remove the last active administrator role.'),
+                { statusCode: 409 }
+              );
+            }
+          }
 
           await tx.delete(memberRoles).where(eq(memberRoles.memberId, memberId));
 
@@ -1750,9 +1929,77 @@ export function createApiRouter(): express.Router {
         });
 
         return res.json({ roles: requestedCodes });
+      } catch (error: any) {
+        const status = error?.statusCode || 500;
+        if (status === 500) console.error('Role update failed:', error);
+        return res.status(status).json({ error: error?.message || 'Failed to update roles.' });
+      }
+    }
+  );
+
+  // Admin-issued short-lived password reset token for offline / no-email member recovery
+  router.post(
+    '/admin/members/:id/reset-token',
+    requireAuth,
+    requireRole('admin'),
+    requireSsoForPrivileged,
+    async (req: AuthedRequest, res) => {
+      try {
+        const auth = req.auth!;
+        const memberId = String(req.params.id || '').trim();
+        if (!isValidUuid(memberId)) {
+          return res.status(400).json({ error: 'Invalid member ID.' });
+        }
+
+        const [account] = await db
+          .select()
+          .from(userAccounts)
+          .where(eq(userAccounts.memberId, memberId))
+          .limit(1);
+        if (!account) {
+          return res.status(404).json({ error: 'No login account linked to this member.' });
+        }
+        if (account.status !== 'active') {
+          return res.status(409).json({ error: 'Cannot issue a reset token for a disabled account.' });
+        }
+
+        const rawReset = generateRandomToken('RST');
+        const expiresAt = new Date(Date.now() + 30 * 60_000);
+
+        await db.transaction(async (tx) => {
+          await tx
+            .update(userAccounts)
+            .set({
+              resetTokenHash: sha256Hex(rawReset),
+              resetTokenExpiresAt: expiresAt,
+              updatedAt: new Date(),
+              updatedBy: auth.userAccountId,
+            })
+            .where(eq(userAccounts.id, account.id));
+
+          await recordAudit(tx, {
+            actorUserId: auth.userAccountId,
+            actorMemberId: auth.memberId,
+            actorUsername: auth.username,
+            actorRoleCodes: auth.roles,
+            entityType: 'user_account',
+            entityId: account.id,
+            action: 'admin_issued_reset_token',
+            newValues: {
+              targetUsername: account.username,
+              expiresAt: expiresAt.toISOString(),
+            },
+          });
+        });
+
+        return res.json({
+          username: account.username,
+          resetToken: rawReset,
+          expiresAt: expiresAt.toISOString(),
+        });
       } catch (error) {
-        console.error('Role update failed:', error);
-        return res.status(500).json({ error: 'Failed to update roles.' });
+        console.error('Issue reset token failed:', error);
+        return res.status(500).json({ error: 'Failed to generate password reset token.' });
       }
     }
   );
@@ -1766,7 +2013,10 @@ export function createApiRouter(): express.Router {
       const isPrivileged = auth.roles.some((r) =>
         ['admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
       );
-      const targetMemberId = req.query.memberId ? String(req.query.memberId) : null;
+      const targetMemberId = req.query.memberId ? String(req.query.memberId).trim() : null;
+      if (targetMemberId && !isValidUuid(targetMemberId)) {
+        return res.status(400).json({ error: 'Invalid member ID filter.' });
+      }
 
       if (!isPrivileged && targetMemberId && targetMemberId !== auth.memberId) {
         return res.status(403).json({ error: 'Cannot view other members dues.' });
@@ -1883,7 +2133,10 @@ export function createApiRouter(): express.Router {
       );
       const statusFilter = req.query.status ? String(req.query.status) : null;
       const duplicatesOnly = req.query.duplicatesOnly === 'true' || statusFilter === 'duplicates';
-      const targetMemberId = req.query.memberId ? String(req.query.memberId) : null;
+      const targetMemberId = req.query.memberId ? String(req.query.memberId).trim() : null;
+      if (targetMemberId && !isValidUuid(targetMemberId)) {
+        return res.status(400).json({ error: 'Invalid member ID filter.' });
+      }
 
       if (!isPrivileged && targetMemberId && targetMemberId !== auth.memberId) {
         return res.status(403).json({ error: 'Cannot view other members payment history.' });
@@ -2054,10 +2307,22 @@ export function createApiRouter(): express.Router {
         });
       }
       const targetMemberId =
-        canRecordForOthers && body.memberId ? String(body.memberId) : auth.memberId;
+        canRecordForOthers && body.memberId ? String(body.memberId).trim() : auth.memberId;
 
       if (!targetMemberId) {
         return res.status(400).json({ error: 'No linked member record for this submission.' });
+      }
+      if (!isValidUuid(targetMemberId)) {
+        return res.status(400).json({ error: 'Invalid member ID.' });
+      }
+
+      const [targetMemberRow] = await db
+        .select({ id: members.id })
+        .from(members)
+        .where(eq(members.id, targetMemberId))
+        .limit(1);
+      if (!targetMemberRow) {
+        return res.status(404).json({ error: 'Target member not found.' });
       }
 
       const amountNum = Number(body.amount);
@@ -2066,9 +2331,31 @@ export function createApiRouter(): express.Router {
       const paymentMethod = String(body.paymentMethod || 'bank_transfer');
       const transactionReference = String(body.transactionReference || '').trim();
       const notes = String(body.notes || '').trim() || null;
-      const contributionDueId = body.contributionDueId ? String(body.contributionDueId) : null;
+      const contributionDueId = body.contributionDueId ? String(body.contributionDueId).trim() : null;
       const confirmDuplicate = body.confirmDuplicate === true;
 
+      if (contributionDueId) {
+        if (!isValidUuid(contributionDueId)) {
+          return res.status(400).json({ error: 'Invalid contribution due ID.' });
+        }
+        const [dueRow] = await db
+          .select({ id: contributionDues.id, memberId: contributionDues.memberId })
+          .from(contributionDues)
+          .where(eq(contributionDues.id, contributionDueId))
+          .limit(1);
+        if (!dueRow) {
+          return res.status(404).json({ error: 'Contribution due not found.' });
+        }
+        if (dueRow.memberId !== targetMemberId) {
+          return res.status(403).json({
+            error: 'Forbidden: Contribution due does not belong to the selected member.',
+          });
+        }
+      }
+
+      if (!isValidIsoDate(paymentDate)) {
+        return res.status(400).json({ error: 'Payment date must be in YYYY-MM-DD format.' });
+      }
       if (!Number.isFinite(amountNum) || amountNum <= 0 || !transactionReference) {
         return res.status(400).json({
           error: 'Positive payment amount and transaction reference are required.',
@@ -2186,7 +2473,10 @@ export function createApiRouter(): express.Router {
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
-        const submissionId = String(req.params.id);
+        const submissionId = String(req.params.id || '').trim();
+        if (!isValidUuid(submissionId)) {
+          return res.status(400).json({ error: 'Invalid payment submission ID.' });
+        }
         const idempotencyKey = String(req.body?.idempotencyKey || `pay-approve-${submissionId}`);
         const overrideReason = String(req.body?.overrideReason || '').trim();
 
@@ -2353,18 +2643,20 @@ export function createApiRouter(): express.Router {
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
-        const submissionId = String(req.params.id);
+        const submissionId = String(req.params.id || '').trim();
+        if (!isValidUuid(submissionId)) {
+          return res.status(400).json({ error: 'Invalid payment submission ID.' });
+        }
         const reason = String(req.body?.reason || '').trim();
         if (!reason) {
           return res.status(400).json({ error: 'Rejection reason is required.' });
         }
 
         await db.transaction(async (tx) => {
-          const [existing] = await tx
-            .select()
-            .from(paymentSubmissions)
-            .where(eq(paymentSubmissions.id, submissionId))
-            .limit(1);
+          const lockedRows = await tx.execute(
+            sql`SELECT * FROM payment_submissions WHERE id = ${submissionId} FOR UPDATE`
+          );
+          const existing = lockedRows.rows[0] as Record<string, any> | undefined;
           if (!existing) {
             throw Object.assign(new Error('Payment submission not found.'), { statusCode: 404 });
           }
@@ -2655,7 +2947,10 @@ export function createApiRouter(): express.Router {
   router.get('/attachments/:id', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const auth = req.auth!;
-      const attId = String(req.params.id);
+      const attId = String(req.params.id || '').trim();
+      if (!isValidUuid(attId)) {
+        return res.status(400).json({ error: 'Invalid attachment ID.' });
+      }
       const [att] = await db.select().from(attachments).where(eq(attachments.id, attId)).limit(1);
       if (!att) {
         return res.status(404).json({ error: 'Attachment not found.' });
@@ -2664,17 +2959,52 @@ export function createApiRouter(): express.Router {
       const isPrivileged = auth.roles.some((r) =>
         ['admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
       );
-      if (!isPrivileged && att.uploadedByUserId !== auth.userAccountId) {
+      let isAuthorized = isPrivileged || att.uploadedByUserId === auth.userAccountId;
+      if (!isAuthorized && att.entityType === 'payment_submission') {
+        const [linkedPay] = await db
+          .select({
+            memberId: paymentSubmissions.memberId,
+            submittedByUserId: paymentSubmissions.submittedByUserId,
+          })
+          .from(paymentSubmissions)
+          .where(eq(paymentSubmissions.id, att.entityId))
+          .limit(1);
+        if (
+          linkedPay &&
+          ((auth.memberId && linkedPay.memberId === auth.memberId) ||
+            linkedPay.submittedByUserId === auth.userAccountId)
+        ) {
+          isAuthorized = true;
+        }
+      } else if (!isAuthorized && att.entityType === 'assistance_request') {
+        const [linkedReq] = await db
+          .select({ requestedByUserId: assistanceRequests.requestedByUserId })
+          .from(assistanceRequests)
+          .where(eq(assistanceRequests.id, att.entityId))
+          .limit(1);
+        if (linkedReq && linkedReq.requestedByUserId === auth.userAccountId) {
+          isAuthorized = true;
+        }
+      }
+
+      if (!isAuthorized) {
         return res.status(403).json({ error: 'Forbidden: Not authorized to view this file.' });
       }
 
       const buf = Buffer.from(att.fileDataBase64, 'base64');
-      res.setHeader('Content-Type', att.mimeType);
+      const detectedMime = detectBinaryMimeType(buf);
+      const safeMime =
+        detectedMime && ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'].includes(detectedMime)
+          ? detectedMime
+          : 'application/octet-stream';
+      const safeName = sanitizeUploadFileName(att.fileName);
+      const disposition = safeMime.startsWith('image/') ? 'inline' : 'attachment';
+
+      res.setHeader('Content-Type', safeMime);
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader(
-        'Content-Disposition',
-        `inline; filename="${att.fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}"`
-      );
+      res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
       return res.send(buf);
     } catch (error) {
       console.error('Attachment download error:', error);
@@ -3028,8 +3358,9 @@ export function createApiRouter(): express.Router {
         );
 
         const reasonMeta = reqRow.reasonId ? reasonById.get(reqRow.reasonId) : undefined;
+        const { publicTrackingTokenHash: _omitTrackingHash, ...safeReqRow } = reqRow;
         return {
-          ...reqRow,
+          ...safeReqRow,
           reasonNameEn: reasonMeta?.nameEn || null,
           reasonNameTa: reasonMeta?.nameTa || null,
           round: round
@@ -3208,16 +3539,18 @@ export function createApiRouter(): express.Router {
         if (!auth.memberId) {
           return res.status(403).json({ error: 'Committee voter must be linked to a member record.' });
         }
-        const requestId = String(req.params.id);
+        const requestId = String(req.params.id || '').trim();
+        if (!isValidUuid(requestId)) {
+          return res.status(400).json({ error: 'Invalid assistance request ID.' });
+        }
         const decision = req.body?.decision === 'rejected' ? 'rejected' : 'approved';
         const comments = String(req.body?.comments || '').trim() || null;
 
         const outcome = await db.transaction(async (tx) => {
-          const [reqRow] = await tx
-            .select()
-            .from(assistanceRequests)
-            .where(eq(assistanceRequests.id, requestId))
-            .limit(1);
+          const lockedReq = await tx.execute(
+            sql`SELECT * FROM assistance_requests WHERE id = ${requestId} FOR UPDATE`
+          );
+          const reqRow = lockedReq.rows[0] as Record<string, any> | undefined;
           if (!reqRow) {
             throw Object.assign(new Error('Assistance request not found.'), { statusCode: 404 });
           }
@@ -3225,6 +3558,23 @@ export function createApiRouter(): express.Router {
             throw Object.assign(
               new Error(`Voting is closed; current status is ${reqRow.status}.`),
               { statusCode: 409 }
+            );
+          }
+
+          if (reqRow.requested_by_user_id === auth.userAccountId || reqRow.created_by === auth.userAccountId) {
+            await recordAudit(tx, {
+              actorUserId: auth.userAccountId,
+              actorMemberId: auth.memberId,
+              actorUsername: auth.username,
+              actorRoleCodes: auth.roles,
+              entityType: 'assistance_request',
+              entityId: requestId,
+              action: 'assistance_self_approval_blocked',
+              reason: 'Separation of duties violation',
+            });
+            throw Object.assign(
+              new Error('Separation of duties: request creator cannot vote on their own assistance request.'),
+              { statusCode: 403 }
             );
           }
 
@@ -3345,7 +3695,10 @@ export function createApiRouter(): express.Router {
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
-        const requestId = String(req.params.id);
+        const requestId = String(req.params.id || '').trim();
+        if (!isValidUuid(requestId)) {
+          return res.status(400).json({ error: 'Invalid assistance request ID.' });
+        }
         const body = req.body || {};
         const isTreasurer = auth.roles.includes('treasurer');
         const overrideReason = String(body.overrideReason || '').trim();
@@ -3362,6 +3715,9 @@ export function createApiRouter(): express.Router {
         const payoutDate = String(body.payoutDate || new Date().toISOString().slice(0, 10));
         const idempotencyKey = String(body.idempotencyKey || `asst-payout-${requestId}`);
 
+        if (!isValidIsoDate(payoutDate)) {
+          return res.status(400).json({ error: 'Payout date must be in YYYY-MM-DD format.' });
+        }
         if (!Number.isFinite(payoutAmountNum) || payoutAmountNum <= 0 || !payoutReference) {
           return res.status(400).json({
             error: 'Positive payout amount and bank/cash payout reference are required.',
@@ -3566,6 +3922,9 @@ export function createApiRouter(): express.Router {
         const description = String(body.description || '').trim();
         const idempotencyKey = String(body.idempotencyKey || `manual-${crypto.randomUUID()}`);
 
+        if (!isValidIsoDate(transactionDate)) {
+          return res.status(400).json({ error: 'Transaction date must be in YYYY-MM-DD format.' });
+        }
         if (!Number.isFinite(amountNum) || amountNum <= 0 || !description) {
           return res.status(400).json({ error: 'Positive amount and description are required.' });
         }
@@ -3673,21 +4032,31 @@ export function createApiRouter(): express.Router {
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
-        const txnId = String(req.params.id);
+        const txnId = String(req.params.id || '').trim();
+        if (!isValidUuid(txnId)) {
+          return res.status(400).json({ error: 'Invalid transaction ID.' });
+        }
         const reason = String(req.body?.reason || '').trim();
         if (!reason) {
           return res.status(400).json({ error: 'Reversal reason is required.' });
         }
 
         const result = await db.transaction(async (tx) => {
-          const [orig] = await tx
-            .select()
-            .from(fundTransactions)
-            .where(eq(fundTransactions.id, txnId))
-            .limit(1);
-          if (!orig) {
+          const lockedTxns = await tx.execute(
+            sql`SELECT * FROM fund_transactions WHERE id = ${txnId} FOR UPDATE`
+          );
+          const origRow = lockedTxns.rows[0] as Record<string, any> | undefined;
+          if (!origRow) {
             throw Object.assign(new Error('Transaction not found.'), { statusCode: 404 });
           }
+          const orig = {
+            id: String(origRow.id),
+            transactionNumber: String(origRow.transaction_number),
+            transactionType: String(origRow.transaction_type),
+            status: String(origRow.status),
+            referenceType: origRow.reference_type ? String(origRow.reference_type) : null,
+            referenceId: origRow.reference_id ? String(origRow.reference_id) : null,
+          };
           if (orig.status === 'reversed') {
             throw Object.assign(new Error('Transaction is already reversed.'), { statusCode: 409 });
           }
@@ -3845,9 +4214,9 @@ export function createApiRouter(): express.Router {
           : 'INR';
         const idempotencyKey = String(body.idempotencyKey || `uae-settle-${month}`);
 
-        if (!Number.isFinite(rate) || rate <= 0 || !bankReference) {
+        if (!Number.isFinite(rate) || rate <= 0 || rate > 10000 || !bankReference) {
           return res.status(400).json({
-            error: 'Valid positive exchange rate and bank reference are required.',
+            error: 'Valid positive exchange rate (<= 10,000) and bank reference are required.',
           });
         }
         if (txCharge < 0 || taxAmt < 0 || otherAmt < 0) {
@@ -4032,12 +4401,18 @@ export function createApiRouter(): express.Router {
     requireRole('auditor', 'admin'),
     async (req: AuthedRequest, res) => {
       try {
-        const userId = req.query.userId ? String(req.query.userId) : null;
+        const userId = req.query.userId ? String(req.query.userId).trim() : null;
+        if (userId && !isValidUuid(userId)) {
+          return res.status(400).json({ error: 'Invalid user ID filter.' });
+        }
         const roleCode = req.query.roleCode ? String(req.query.roleCode) : null;
         const action = req.query.action ? String(req.query.action) : null;
         const entityType = req.query.entityType ? String(req.query.entityType) : null;
-        const dateFrom = req.query.dateFrom ? String(req.query.dateFrom) : null;
-        const dateTo = req.query.dateTo ? String(req.query.dateTo) : null;
+        const dateFrom = req.query.dateFrom ? String(req.query.dateFrom).trim() : null;
+        const dateTo = req.query.dateTo ? String(req.query.dateTo).trim() : null;
+        if ((dateFrom && !isValidIsoDate(dateFrom)) || (dateTo && !isValidIsoDate(dateTo))) {
+          return res.status(400).json({ error: 'Dates must be in YYYY-MM-DD format.' });
+        }
         const mode = req.query.mode === 'distinct_transactions' ? 'distinct_transactions' : 'activities';
         const limit = Math.min(Math.max(Number(req.query.limit || 25), 1), 100);
         const offset = Math.max(Number(req.query.offset || 0), 0);
@@ -4054,6 +4429,25 @@ export function createApiRouter(): express.Router {
         if (mode === 'distinct_transactions') {
           conditions.push(sql`${auditLogs.fundTransactionId} IS NOT NULL`);
         }
+
+        const auth = req.auth!;
+        await recordAudit(db, {
+          actorUserId: auth.userAccountId,
+          actorMemberId: auth.memberId,
+          actorUsername: auth.username,
+          actorRoleCodes: auth.roles,
+          entityType: 'audit_log',
+          entityId: auth.userAccountId,
+          action: 'audit_logs_viewed',
+          newValues: {
+            mode,
+            limit,
+            offset,
+            hasUserFilter: Boolean(userId),
+            hasRoleFilter: Boolean(roleCode),
+            entityType,
+          },
+        });
 
         if (mode === 'distinct_transactions') {
           // Deduplicate by fundTransactionId, selecting latest event per transaction (UC-11 / FR-AUD-005)
@@ -4107,7 +4501,11 @@ export function createApiRouter(): express.Router {
     requireRole('auditor', 'admin'),
     async (req: AuthedRequest, res) => {
       try {
-        const userId = req.query.userId ? String(req.query.userId) : null;
+        const auth = req.auth!;
+        const userId = req.query.userId ? String(req.query.userId).trim() : null;
+        if (userId && !isValidUuid(userId)) {
+          return res.status(400).json({ error: 'Invalid user ID filter.' });
+        }
         const roleCode = req.query.roleCode ? String(req.query.roleCode) : null;
         const conditions = [];
         if (userId) conditions.push(eq(auditLogs.actorUserId, userId));
@@ -4121,6 +4519,21 @@ export function createApiRouter(): express.Router {
           .where(conditions.length > 0 ? and(...conditions) : undefined)
           .orderBy(desc(auditLogs.performedAt))
           .limit(500);
+
+        await recordAudit(db, {
+          actorUserId: auth.userAccountId,
+          actorMemberId: auth.memberId,
+          actorUsername: auth.username,
+          actorRoleCodes: auth.roles,
+          entityType: 'audit_log',
+          entityId: auth.userAccountId,
+          action: 'audit_report_exported',
+          newValues: {
+            exportedRows: logs.length,
+            hasUserFilter: Boolean(userId),
+            hasRoleFilter: Boolean(roleCode),
+          },
+        });
 
         const header = [
           'Timestamp (UTC)',

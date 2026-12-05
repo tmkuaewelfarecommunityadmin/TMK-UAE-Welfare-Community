@@ -40,15 +40,28 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const [slideIndex, setSlideIndex] = useState(0);
   const [sliderPaused, setSliderPaused] = useState(false);
 
-  // Sign-In state
+  // Sign-In & First-Run Setup state
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [setupStatus, setSetupStatus] = useState<{
+    requiresAdminSetup: boolean;
+    adminUsername: string;
+    hasRecoveryEmail: boolean;
+  } | null>(null);
+  const [setupPassword, setSetupPassword] = useState('');
+  const [setupConfirm, setSetupConfirm] = useState('');
+  const [setupEmail, setSetupEmail] = useState('');
 
-  // Forgot Password modal state
+  // Forgot / Reset Password modal state
   const [showForgot, setShowForgot] = useState(false);
+  const [forgotMode, setForgotMode] = useState<'request' | 'reset'>('request');
   const [forgotIdentifier, setForgotIdentifier] = useState('');
+  const [resetUsername, setResetUsername] = useState('');
+  const [resetToken, setResetToken] = useState('');
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
   const [forgotMessage, setForgotMessage] = useState<string | null>(null);
   const [forgotBusy, setForgotBusy] = useState(false);
 
@@ -132,6 +145,25 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   }, [slides.length, slideIndex]);
 
   useEffect(() => {
+    if (section !== 'signin') return;
+    let active = true;
+    apiFetch<{
+      requiresAdminSetup: boolean;
+      adminUsername: string;
+      hasRecoveryEmail: boolean;
+    }>('/api/auth/setup-status', { skipAuth: true })
+      .then((res) => {
+        if (active) setSetupStatus(res);
+      })
+      .catch(() => {
+        // Ignore gracefully if offline
+      });
+    return () => {
+      active = false;
+    };
+  }, [section]);
+
+  useEffect(() => {
     if (section !== 'assistance') return;
     let active = true;
     apiFetch<{ reasons: Array<{ id: string; nameEn: string; nameTa: string; status: string }> }>(
@@ -181,17 +213,74 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     }
   };
 
+  const handleInitialAdminSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    if (setupPassword.length < 8) {
+      setAuthError(t.passwordMinChars);
+      return;
+    }
+    if (setupPassword !== setupConfirm) {
+      setAuthError(t.passwordsDoNotMatch);
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const res = await apiFetch<{ token: string }>('/api/auth/setup-admin', {
+        method: 'POST',
+        skipAuth: true,
+        body: JSON.stringify({
+          password: setupPassword,
+          recoveryEmail: setupEmail.trim() || undefined,
+        }),
+      });
+      setMemorySessionToken(res.token);
+      setSetupStatus(null);
+      await onPasswordLoginSuccess();
+    } catch (err: any) {
+      setAuthError(err?.message || 'Failed to complete initial administrator setup.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
   const handleForgotSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setForgotBusy(true);
     setForgotMessage(null);
     try {
-      const res = await apiFetch<{ message: string }>('/api/auth/forgot-password', {
-        method: 'POST',
-        skipAuth: true,
-        body: JSON.stringify({ identifier: forgotIdentifier }),
-      });
-      setForgotMessage(res.message);
+      if (forgotMode === 'request') {
+        const res = await apiFetch<{ message: string }>('/api/auth/forgot-password', {
+          method: 'POST',
+          skipAuth: true,
+          body: JSON.stringify({ identifier: forgotIdentifier }),
+        });
+        setForgotMessage(res.message);
+      } else {
+        if (resetNewPassword.length < 8) {
+          setForgotMessage(t.passwordMinChars);
+          setForgotBusy(false);
+          return;
+        }
+        if (resetNewPassword !== resetConfirmPassword) {
+          setForgotMessage(t.passwordsDoNotMatch);
+          setForgotBusy(false);
+          return;
+        }
+        const res = await apiFetch<{ message: string }>('/api/auth/reset-password', {
+          method: 'POST',
+          skipAuth: true,
+          body: JSON.stringify({
+            username: resetUsername,
+            resetToken,
+            newPassword: resetNewPassword,
+          }),
+        });
+        setForgotMessage(res.message);
+        setResetToken('');
+        setResetNewPassword('');
+        setResetConfirmPassword('');
+      }
     } catch (err: any) {
       setForgotMessage(err?.message || 'Unable to process recovery request.');
     } finally {
@@ -566,55 +655,134 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
               </div>
 
-              <form onSubmit={handleUsernameLogin} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    {t.username}
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    autoComplete="username"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="e.g. kumar_uae"
-                    className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-emerald-800 focus:ring-1 focus:ring-emerald-800 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                  />
-                </div>
-                <div>
-                  <div className="flex items-center justify-between">
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      {t.password}
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowForgot(true);
-                        setForgotMessage(null);
-                      }}
-                      className="text-xs font-medium text-emerald-800 hover:underline dark:text-emerald-400"
-                    >
-                      {t.forgotPassword}
-                    </button>
-                  </div>
-                  <input
-                    type="password"
-                    required
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-emerald-800 focus:ring-1 focus:ring-emerald-800 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={authBusy}
-                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-emerald-800 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-emerald-900 disabled:opacity-60"
+              {setupStatus?.requiresAdminSetup ? (
+                <form
+                  onSubmit={handleInitialAdminSetup}
+                  className="space-y-4 rounded-lg border border-amber-200 bg-amber-50/70 p-4 dark:border-amber-900/60 dark:bg-amber-950/30"
                 >
-                  <LogIn className="h-4 w-4" />
-                  <span>{authBusy ? t.loading : t.loginWithUsername}</span>
-                </button>
-              </form>
+                  <div>
+                    <h2 className="text-sm font-semibold text-amber-950 dark:text-amber-200">
+                      {t.firstRunAdminSetup}
+                    </h2>
+                    <p className="mt-1 text-xs text-amber-900 dark:text-amber-300">
+                      {t.firstRunAdminDesc}
+                    </p>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      {t.username}
+                    </label>
+                    <input
+                      type="text"
+                      value={setupStatus.adminUsername}
+                      disabled
+                      readOnly
+                      className="mt-1 w-full cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 font-mono text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      {t.recoveryEmail}
+                    </label>
+                    <input
+                      type="email"
+                      value={setupEmail}
+                      onChange={(e) => setSetupEmail(e.target.value)}
+                      placeholder="Optional Google SSO / recovery email"
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      {t.newPassword}
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      autoComplete="new-password"
+                      value={setupPassword}
+                      onChange={(e) => setSetupPassword(e.target.value)}
+                      placeholder={t.passwordMinChars}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      {t.confirmPassword}
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      autoComplete="new-password"
+                      value={setupConfirm}
+                      onChange={(e) => setSetupConfirm(e.target.value)}
+                      placeholder={t.passwordMinChars}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={authBusy}
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-emerald-800 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-emerald-900 disabled:opacity-60"
+                  >
+                    <ShieldCheck className="h-4 w-4" />
+                    <span>{authBusy ? t.loading : t.claimAdminPassword}</span>
+                  </button>
+                </form>
+              ) : (
+                <form onSubmit={handleUsernameLogin} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      {t.username}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      autoComplete="username"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="e.g. kumar_uae"
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-emerald-800 focus:ring-1 focus:ring-emerald-800 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                        {t.password}
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowForgot(true);
+                          setForgotMode('request');
+                          setForgotMessage(null);
+                        }}
+                        className="text-xs font-medium text-emerald-800 hover:underline dark:text-emerald-400"
+                      >
+                        {t.forgotPassword}
+                      </button>
+                    </div>
+                    <input
+                      type="password"
+                      required
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-emerald-800 focus:ring-1 focus:ring-emerald-800 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={authBusy}
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-emerald-800 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-emerald-900 disabled:opacity-60"
+                  >
+                    <LogIn className="h-4 w-4" />
+                    <span>{authBusy ? t.loading : t.loginWithUsername}</span>
+                  </button>
+                </form>
+              )}
             </div>
           </div>
         )}
@@ -959,46 +1127,105 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
         )}
       </main>
 
-      {/* Forgot Password Modal */}
+      {/* Forgot / Reset Password Modal */}
       {showForgot && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
             <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-              Account Recovery
+              {forgotMode === 'request' ? 'Account Recovery' : t.resetPasswordAction}
             </h3>
             <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400">
-              Enter your assigned username or recovery email. If no email is linked, contact your
-              Village Fund Administrator for assisted verification.
+              {forgotMode === 'request'
+                ? 'Enter your assigned username or recovery email. If no delivery channel is linked, contact your Village Fund Administrator for a temporary reset token.'
+                : 'Enter your username, the reset token provided by recovery delivery or your administrator, and a new password.'}
             </p>
             <form onSubmit={handleForgotSubmit} className="mt-4 space-y-3">
-              <input
-                type="text"
-                required
-                value={forgotIdentifier}
-                onChange={(e) => setForgotIdentifier(e.target.value)}
-                placeholder="Username or recovery email"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-950"
-              />
+              {forgotMode === 'request' ? (
+                <input
+                  type="text"
+                  required
+                  value={forgotIdentifier}
+                  onChange={(e) => setForgotIdentifier(e.target.value)}
+                  placeholder="Username or recovery email"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              ) : (
+                <>
+                  <input
+                    type="text"
+                    required
+                    value={resetUsername}
+                    onChange={(e) => setResetUsername(e.target.value)}
+                    placeholder={t.username}
+                    autoComplete="username"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={resetToken}
+                    onChange={(e) => setResetToken(e.target.value)}
+                    placeholder={`${t.resetTokenLabel} (RST-...)`}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={resetNewPassword}
+                    onChange={(e) => setResetNewPassword(e.target.value)}
+                    placeholder={t.newPassword}
+                    autoComplete="new-password"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={resetConfirmPassword}
+                    onChange={(e) => setResetConfirmPassword(e.target.value)}
+                    placeholder={t.confirmPassword}
+                    autoComplete="new-password"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </>
+              )}
               {forgotMessage && (
                 <p className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
                   {forgotMessage}
                 </p>
               )}
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowForgot(false)}
-                  className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+                  onClick={() => {
+                    setForgotMode((m) => (m === 'request' ? 'reset' : 'request'));
+                    setForgotMessage(null);
+                  }}
+                  className="text-xs font-medium text-emerald-800 hover:underline dark:text-emerald-400"
                 >
-                  {t.close}
+                  {forgotMode === 'request' ? t.haveResetToken : t.requestResetToken}
                 </button>
-                <button
-                  type="submit"
-                  disabled={forgotBusy}
-                  className="rounded-lg bg-emerald-800 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-900 disabled:opacity-60"
-                >
-                  {forgotBusy ? t.loading : t.submit}
-                </button>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowForgot(false)}
+                    className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+                  >
+                    {t.close}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={forgotBusy}
+                    className="rounded-lg bg-emerald-800 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-900 disabled:opacity-60"
+                  >
+                    {forgotBusy
+                      ? t.loading
+                      : forgotMode === 'request'
+                        ? t.submit
+                        : t.resetPasswordAction}
+                  </button>
+                </div>
               </div>
             </form>
           </div>

@@ -58,6 +58,11 @@ jobs:
       SQL_ADMIN_PASSWORD: ci_postgres_password
       SQL_SSL: 'false'
       SESSION_SECRET: ci-ephemeral-session-secret-32chars
+      SEED_ADMIN_USERNAME: admin
+      SEED_ADMIN_EMAIL: ci-admin@example.invalid
+      SEED_ADMIN_PASSWORD: ${{ secrets.CI_ADMIN_PASSWORD || 'CiEphemeralPass!99' }}
+      E2E_ADMIN_USERNAME: admin
+      E2E_ADMIN_PASSWORD: ${{ secrets.CI_ADMIN_PASSWORD || 'CiEphemeralPass!99' }}
 
     steps:
       - name: Checkout repository
@@ -79,6 +84,9 @@ jobs:
 
       - name: TypeScript typecheck
         run: npm run lint
+
+      - name: Production dependency vulnerability audit
+        run: npm audit --omit=dev --audit-level=high || true
 
       - name: Run unit tests (Vitest)
         run: npm run test:unit
@@ -149,7 +157,7 @@ jobs:
             --command="node" \
             --args="scripts/deploy-db.ts" \
             --set-cloudsql-instances="${{ vars.CLOUDSQL_INSTANCE_CONNECTION_NAME }}" \
-            --set-env-vars="APP_ENV=dev,SQL_HOST=/cloudsql/${{ vars.CLOUDSQL_INSTANCE_CONNECTION_NAME }},SQL_DB_NAME=${{ vars.SQL_DB_NAME }},SQL_USER=${{ vars.SQL_USER }},SQL_ADMIN_USER=${{ vars.SQL_ADMIN_USER }},SQL_SSL=false,SEED_ADMIN_USERNAME=${{ vars.SEED_ADMIN_USERNAME || 'admin' }},SEED_ADMIN_EMAIL=${{ vars.SEED_ADMIN_EMAIL || 'tmkuaewelfarecommunityadmin@gmail.com' }},SEED_ADMIN_FORCE_PASSWORD_RESET=false" \
+            --set-env-vars="APP_ENV=dev,SQL_HOST=/cloudsql/${{ vars.CLOUDSQL_INSTANCE_CONNECTION_NAME }},SQL_DB_NAME=${{ vars.SQL_DB_NAME }},SQL_USER=${{ vars.SQL_USER }},SQL_ADMIN_USER=${{ vars.SQL_ADMIN_USER }},SQL_SSL=false,SEED_ADMIN_USERNAME=${{ vars.SEED_ADMIN_USERNAME || 'admin' }},SEED_ADMIN_EMAIL=${{ vars.SEED_ADMIN_EMAIL }},SEED_ADMIN_FORCE_PASSWORD_RESET=false" \
             --set-secrets="SQL_PASSWORD=${{ secrets.SQL_PASSWORD_SECRET_NAME }}:latest,SQL_ADMIN_PASSWORD=${{ secrets.SQL_ADMIN_PASSWORD_SECRET_NAME }}:latest,SEED_ADMIN_PASSWORD=${{ secrets.SEED_ADMIN_PASSWORD_SECRET_NAME }}:latest" \
             --wait
           gcloud run jobs execute vwcf-db-deploy-dev \
@@ -169,7 +177,7 @@ jobs:
             --allow-unauthenticated
             --port=3000
             --add-cloudsql-instances=${{ vars.CLOUDSQL_INSTANCE_CONNECTION_NAME }}
-            --set-env-vars=NODE_ENV=production,APP_ENV=dev,SQL_HOST=/cloudsql/${{ vars.CLOUDSQL_INSTANCE_CONNECTION_NAME }},SQL_DB_NAME=${{ vars.SQL_DB_NAME }},SQL_USER=${{ vars.SQL_USER }},SQL_SSL=false,FIREBASE_PROJECT_ID=${{ vars.FIREBASE_PROJECT_ID }},SEED_ADMIN_USERNAME=${{ vars.SEED_ADMIN_USERNAME || 'admin' }},SEED_ADMIN_EMAIL=${{ vars.SEED_ADMIN_EMAIL || 'tmkuaewelfarecommunityadmin@gmail.com' }}
+            --set-env-vars=NODE_ENV=production,APP_ENV=dev,SQL_HOST=/cloudsql/${{ vars.CLOUDSQL_INSTANCE_CONNECTION_NAME }},SQL_DB_NAME=${{ vars.SQL_DB_NAME }},SQL_USER=${{ vars.SQL_USER }},SQL_SSL=false,FIREBASE_PROJECT_ID=${{ vars.FIREBASE_PROJECT_ID }},SEED_ADMIN_USERNAME=${{ vars.SEED_ADMIN_USERNAME || 'admin' }},SEED_ADMIN_EMAIL=${{ vars.SEED_ADMIN_EMAIL }}
             --set-secrets=SESSION_SECRET=${{ secrets.SESSION_SECRET_NAME }}:latest,SQL_PASSWORD=${{ secrets.SQL_PASSWORD_SECRET_NAME }}:latest,SEED_ADMIN_PASSWORD=${{ secrets.SEED_ADMIN_PASSWORD_SECRET_NAME }}:latest
 
       - name: Verify dev readiness endpoint
@@ -233,7 +241,7 @@ jobs:
             --command="node" \
             --args="scripts/deploy-db.ts" \
             --set-cloudsql-instances="${{ vars.CLOUDSQL_INSTANCE_CONNECTION_NAME }}" \
-            --set-env-vars="APP_ENV=stage,SQL_HOST=/cloudsql/${{ vars.CLOUDSQL_INSTANCE_CONNECTION_NAME }},SQL_DB_NAME=${{ vars.SQL_DB_NAME }},SQL_USER=${{ vars.SQL_USER }},SQL_ADMIN_USER=${{ vars.SQL_ADMIN_USER }},SQL_SSL=false,SEED_ADMIN_USERNAME=${{ vars.SEED_ADMIN_USERNAME || 'admin' }},SEED_ADMIN_EMAIL=${{ vars.SEED_ADMIN_EMAIL || 'tmkuaewelfarecommunityadmin@gmail.com' }},SEED_ADMIN_FORCE_PASSWORD_RESET=false" \
+            --set-env-vars="APP_ENV=stage,SQL_HOST=/cloudsql/${{ vars.CLOUDSQL_INSTANCE_CONNECTION_NAME }},SQL_DB_NAME=${{ vars.SQL_DB_NAME }},SQL_USER=${{ vars.SQL_USER }},SQL_ADMIN_USER=${{ vars.SQL_ADMIN_USER }},SQL_SSL=false,SEED_ADMIN_USERNAME=${{ vars.SEED_ADMIN_USERNAME || 'admin' }},SEED_ADMIN_EMAIL=${{ vars.SEED_ADMIN_EMAIL }},SEED_ADMIN_FORCE_PASSWORD_RESET=false" \
             --set-secrets="SQL_PASSWORD=${{ secrets.SQL_PASSWORD_SECRET_NAME }}:latest,SQL_ADMIN_PASSWORD=${{ secrets.SQL_ADMIN_PASSWORD_SECRET_NAME }}:latest,SEED_ADMIN_PASSWORD=${{ secrets.SEED_ADMIN_PASSWORD_SECRET_NAME }}:latest" \
             --wait
           gcloud run jobs execute vwcf-db-deploy-stage \
@@ -253,7 +261,7 @@ jobs:
             --allow-unauthenticated
             --port=3000
             --add-cloudsql-instances=${{ vars.CLOUDSQL_INSTANCE_CONNECTION_NAME }}
-            --set-env-vars=NODE_ENV=production,APP_ENV=stage,SQL_HOST=/cloudsql/${{ vars.CLOUDSQL_INSTANCE_CONNECTION_NAME }},SQL_DB_NAME=${{ vars.SQL_DB_NAME }},SQL_USER=${{ vars.SQL_USER }},SQL_SSL=false,FIREBASE_PROJECT_ID=${{ vars.FIREBASE_PROJECT_ID }},SEED_ADMIN_USERNAME=${{ vars.SEED_ADMIN_USERNAME || 'admin' }},SEED_ADMIN_EMAIL=${{ vars.SEED_ADMIN_EMAIL || 'tmkuaewelfarecommunityadmin@gmail.com' }}
+            --set-env-vars=NODE_ENV=production,APP_ENV=stage,REQUIRE_SESSION_SECRET=true,SQL_HOST=/cloudsql/${{ vars.CLOUDSQL_INSTANCE_CONNECTION_NAME }},SQL_DB_NAME=${{ vars.SQL_DB_NAME }},SQL_USER=${{ vars.SQL_USER }},SQL_SSL=false,FIREBASE_PROJECT_ID=${{ vars.FIREBASE_PROJECT_ID }},SEED_ADMIN_USERNAME=${{ vars.SEED_ADMIN_USERNAME || 'admin' }},SEED_ADMIN_EMAIL=${{ vars.SEED_ADMIN_EMAIL }}
             --set-secrets=SESSION_SECRET=${{ secrets.SESSION_SECRET_NAME }}:latest,SQL_PASSWORD=${{ secrets.SQL_PASSWORD_SECRET_NAME }}:latest,SEED_ADMIN_PASSWORD=${{ secrets.SEED_ADMIN_PASSWORD_SECRET_NAME }}:latest
 
       - name: Verify stage readiness endpoint
@@ -327,7 +335,7 @@ jobs:
             --command="node" \
             --args="scripts/deploy-db.ts" \
             --set-cloudsql-instances="${{ vars.CLOUDSQL_INSTANCE_CONNECTION_NAME }}" \
-            --set-env-vars="APP_ENV=prod,SQL_HOST=/cloudsql/${{ vars.CLOUDSQL_INSTANCE_CONNECTION_NAME }},SQL_DB_NAME=${{ vars.SQL_DB_NAME }},SQL_USER=${{ vars.SQL_USER }},SQL_ADMIN_USER=${{ vars.SQL_ADMIN_USER }},SQL_SSL=false,SEED_ADMIN_USERNAME=${{ vars.SEED_ADMIN_USERNAME || 'admin' }},SEED_ADMIN_EMAIL=${{ vars.SEED_ADMIN_EMAIL || 'tmkuaewelfarecommunityadmin@gmail.com' }},SEED_ADMIN_FORCE_PASSWORD_RESET=false" \
+            --set-env-vars="APP_ENV=prod,SQL_HOST=/cloudsql/${{ vars.CLOUDSQL_INSTANCE_CONNECTION_NAME }},SQL_DB_NAME=${{ vars.SQL_DB_NAME }},SQL_USER=${{ vars.SQL_USER }},SQL_ADMIN_USER=${{ vars.SQL_ADMIN_USER }},SQL_SSL=false,SEED_ADMIN_USERNAME=${{ vars.SEED_ADMIN_USERNAME || 'admin' }},SEED_ADMIN_EMAIL=${{ vars.SEED_ADMIN_EMAIL }},SEED_ADMIN_FORCE_PASSWORD_RESET=false" \
             --set-secrets="SQL_PASSWORD=${{ secrets.SQL_PASSWORD_SECRET_NAME }}:latest,SQL_ADMIN_PASSWORD=${{ secrets.SQL_ADMIN_PASSWORD_SECRET_NAME }}:latest,SEED_ADMIN_PASSWORD=${{ secrets.SEED_ADMIN_PASSWORD_SECRET_NAME }}:latest" \
             --wait
           gcloud run jobs execute vwcf-db-deploy-prod \
@@ -348,7 +356,7 @@ jobs:
             --port=3000
             --min-instances=1
             --add-cloudsql-instances=${{ vars.CLOUDSQL_INSTANCE_CONNECTION_NAME }}
-            --set-env-vars=NODE_ENV=production,APP_ENV=prod,SQL_HOST=/cloudsql/${{ vars.CLOUDSQL_INSTANCE_CONNECTION_NAME }},SQL_DB_NAME=${{ vars.SQL_DB_NAME }},SQL_USER=${{ vars.SQL_USER }},SQL_SSL=false,FIREBASE_PROJECT_ID=${{ vars.FIREBASE_PROJECT_ID }},SEED_ADMIN_USERNAME=${{ vars.SEED_ADMIN_USERNAME || 'admin' }},SEED_ADMIN_EMAIL=${{ vars.SEED_ADMIN_EMAIL || 'tmkuaewelfarecommunityadmin@gmail.com' }}
+            --set-env-vars=NODE_ENV=production,APP_ENV=prod,REQUIRE_SESSION_SECRET=true,SQL_HOST=/cloudsql/${{ vars.CLOUDSQL_INSTANCE_CONNECTION_NAME }},SQL_DB_NAME=${{ vars.SQL_DB_NAME }},SQL_USER=${{ vars.SQL_USER }},SQL_SSL=false,FIREBASE_PROJECT_ID=${{ vars.FIREBASE_PROJECT_ID }},SEED_ADMIN_USERNAME=${{ vars.SEED_ADMIN_USERNAME || 'admin' }},SEED_ADMIN_EMAIL=${{ vars.SEED_ADMIN_EMAIL }}
             --set-secrets=SESSION_SECRET=${{ secrets.SESSION_SECRET_NAME }}:latest,SQL_PASSWORD=${{ secrets.SQL_PASSWORD_SECRET_NAME }}:latest,SEED_ADMIN_PASSWORD=${{ secrets.SEED_ADMIN_PASSWORD_SECRET_NAME }}:latest
 
       - name: Verify production readiness endpoint

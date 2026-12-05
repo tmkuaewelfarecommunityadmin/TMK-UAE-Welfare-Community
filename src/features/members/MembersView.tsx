@@ -116,6 +116,12 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
   const [accStatus, setAccStatus] = useState<'active' | 'disabled'>('active');
   const [selectedRoles, setSelectedRoles] = useState<string[]>([]);
   const [savingAccess, setSavingAccess] = useState(false);
+  const [issuedResetToken, setIssuedResetToken] = useState<{
+    username: string;
+    resetToken: string;
+    expiresAt: string;
+  } | null>(null);
+  const [issuingResetToken, setIssuingResetToken] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -272,6 +278,25 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
     setAccPassword('');
     setAccStatus(m.userAccount?.status || 'active');
     setSelectedRoles(m.roles.length > 0 ? m.roles : ['member']);
+    setIssuedResetToken(null);
+  };
+
+  const handleIssueResetToken = async () => {
+    if (!accessTarget) return;
+    setIssuingResetToken(true);
+    setError(null);
+    setIssuedResetToken(null);
+    try {
+      const res = await apiFetch<{ username: string; resetToken: string; expiresAt: string }>(
+        `/api/admin/members/${accessTarget.id}/reset-token`,
+        { method: 'POST' }
+      );
+      setIssuedResetToken(res);
+    } catch (err: any) {
+      setError(err.message || 'Failed to issue password reset token.');
+    } finally {
+      setIssuingResetToken(false);
+    }
   };
 
   const handleSaveAccess = async (e: React.FormEvent) => {
@@ -833,6 +858,36 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
                   })}
                 </div>
               </div>
+              {accessTarget.userAccount && accStatus === 'active' && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                      Assisted Recovery
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleIssueResetToken}
+                      disabled={issuingResetToken}
+                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      {issuingResetToken ? t.loading : t.issueResetToken}
+                    </button>
+                  </div>
+                  {issuedResetToken && (
+                    <div className="mt-2 rounded-md border border-emerald-200 bg-emerald-50 p-2 text-[11px] text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
+                      <div>
+                        Token for <span className="font-mono font-semibold">{issuedResetToken.username}</span>:
+                      </div>
+                      <div className="mt-1 break-all font-mono text-xs font-bold select-all">
+                        {issuedResetToken.resetToken}
+                      </div>
+                      <div className="mt-0.5 text-[10px] opacity-80">
+                        Expires {new Date(issuedResetToken.expiresAt).toLocaleTimeString()}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="mt-5 flex justify-end gap-2">

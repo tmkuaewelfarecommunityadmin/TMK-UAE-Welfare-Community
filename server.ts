@@ -1,32 +1,93 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { runWithCorrelationId } from './src/server/audit.ts';
 import { createApiRouter } from './src/server/routes.ts';
+import { validateSessionSecretForStartup } from './src/server/crypto.ts';
 import { ensureReferenceData } from './src/server/seed.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const UUID_V4_OR_ANY_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function startServer() {
-  try {
-    await ensureReferenceData();
-  } catch (err) {
-    console.error('Initial reference/admin seed deferred until database is ready:', err);
-  }
+  validateSessionSecretForStartup();
 
   const app = express();
   const port = Number(process.env.PORT) || 3000;
   const httpServer = http.createServer(app);
 
   app.set('trust proxy', 1);
+  app.disable('x-powered-by');
   app.use(express.json({ limit: '5mb' }));
 
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
+    const incomingReqId = req.headers['x-request-id']?.toString().trim();
+    const correlationId =
+      incomingReqId && UUID_V4_OR_ANY_REGEX.test(incomingReqId)
+        ? incomingReqId
+        : crypto.randomUUID();
+    res.setHeader('X-Request-Id', correlationId);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    if (process.env.NODE_ENV === 'production' && !req.path.startsWith('/api/attachments/')) {
+      res.setHeader(
+        'Content-Security-Policy',
+        [
+          "default-src 'self'",
+          "script-src 'self' https://apis.google.com https://www.gstatic.com",
+          "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+          "font-src 'self' https://fonts.gstatic.com data:",
+          "img-src 'self' data: blob: https:",
+          "connect-src 'self' https://*.googleapis.com https://securetoken.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com",
+          "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
+          "worker-src 'self'",
+          "object-src 'none'",
+          "base-uri 'self'",
+        ].join('; ')
+      );
+    }
+    runWithCorrelationId(correlationId, () => next());
+  });
+
+  // Cross-origin CSRF/CORS guard for state-changing API requests (never uses wildcard CORS)
+  app.use('/api', (req, res, next) => {
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      const originHeader = req.headers.origin;
+      if (originHeader) {
+        try {
+          const originHost = new URL(originHeader).host.toLowerCase();
+          const expectedHosts = new Set<string>();
+          const forwardedHost = req.headers['x-forwarded-host']?.toString().split(',')[0]?.trim();
+          const hostHeader = req.headers.host?.toString().trim();
+          if (forwardedHost) expectedHosts.add(forwardedHost.toLowerCase());
+          if (hostHeader) expectedHosts.add(hostHeader.toLowerCase());
+          if (process.env.APP_URL) {
+            try {
+              expectedHosts.add(new URL(process.env.APP_URL).host.toLowerCase());
+            } catch {
+              // Ignore malformed APP_URL
+            }
+          }
+          if (!expectedHosts.has(originHost)) {
+            return res.status(403).json({
+              error: 'Forbidden: Cross-origin state-changing request rejected.',
+            });
+          }
+        } catch {
+          return res.status(403).json({ error: 'Forbidden: Invalid Origin header.' });
+        }
+      }
+    }
     next();
   });
 
@@ -60,6 +121,9 @@ async function startServer() {
 
   httpServer.listen(port, '0.0.0.0', () => {
     console.log(`Village Welfare Community Fund server listening on port ${port}`);
+    void ensureReferenceData().catch((err) => {
+      console.error('Initial reference/admin seed deferred until database is ready:', err);
+    });
   });
 }
 

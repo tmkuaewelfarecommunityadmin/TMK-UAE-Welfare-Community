@@ -64,25 +64,81 @@ test.describe('Authentication & SSO Governance Enforcement Spec', () => {
     await gov.assertNoHorizontalOverflow('manage-streets');
 
     // API-level enforcement check via browser fetch using active memory token check
-    const apiStatus = await page.evaluate(async () => {
-      const loginRes = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'admin', password: 'admin@54321' }),
-      });
-      const loginJson = await loginRes.json();
-      const ssoCheck = await fetch('/api/admin/streets', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${loginJson.token}`,
-        },
-        body: JSON.stringify({ nameEn: 'Unauthorized', nameTa: 'சோதனை' }),
-      });
-      const ssoJson = await ssoCheck.json();
-      return { status: ssoCheck.status, code: ssoJson.code };
+    const securityChecks = await page.evaluate(
+      async ({ user, pass }) => {
+        const loginRes = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: user, password: pass }),
+        });
+        const loginJson = await loginRes.json();
+
+        // 1. Privileged mutation still requires SSO
+        const ssoCheck = await fetch('/api/admin/streets', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${loginJson.token}`,
+          },
+          body: JSON.stringify({ nameEn: 'Unauthorized', nameTa: 'சோதனை' }),
+        });
+        const ssoJson = await ssoCheck.json();
+
+        // 2. SEC-005: change-password without currentPassword must fail with 400/401
+        const badPwdChange = await fetch('/api/auth/change-password', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${loginJson.token}`,
+          },
+          body: JSON.stringify({ currentPassword: 'WrongCurrentPassword!', newPassword: 'NewStrongPassword!99' }),
+        });
+
+        // 3. SEC-007: Non-UUID route params return 400 cleanly instead of 500
+        const badUuidAtt = await fetch('/api/attachments/not-a-valid-uuid', {
+          headers: { Authorization: `Bearer ${loginJson.token}` },
+        });
+
+        // 4. SEC-004: Invalid reset token returns 400
+        const badReset = await fetch('/api/auth/reset-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: user,
+            resetToken: 'RST-INVALIDTOKEN1234',
+            newPassword: 'NewStrongPassword!99',
+          }),
+        });
+
+        // 5. SEC-009: Security headers present on health endpoint
+        const healthRes = await fetch('/api/health');
+
+        return {
+          sso: { status: ssoCheck.status, code: ssoJson.code },
+          badPwdChangeStatus: badPwdChange.status,
+          badUuidAttStatus: badUuidAtt.status,
+          badResetStatus: badReset.status,
+          nosniff: healthRes.headers.get('x-content-type-options'),
+          referrerPolicy: healthRes.headers.get('referrer-policy'),
+          coop: healthRes.headers.get('cross-origin-opener-policy'),
+        };
+      },
+      { user: ADMIN_USER, pass: ADMIN_PASS }
+    );
+    expect(securityChecks.sso).toEqual({ status: 403, code: 'SSO_REQUIRED' });
+    expect(securityChecks.badPwdChangeStatus).toBe(401);
+    expect(securityChecks.badUuidAttStatus).toBe(400);
+    expect(securityChecks.badResetStatus).toBe(400);
+    expect(securityChecks.nosniff).toBe('nosniff');
+    expect(securityChecks.referrerPolicy).toBe('strict-origin-when-cross-origin');
+    expect(securityChecks.coop).toBe('same-origin-allow-popups');
+
+    // SEC-009: Cross-origin state-changing API requests are blocked (403)
+    const crossOriginRes = await page.request.post('/api/auth/forgot-password', {
+      headers: { Origin: 'https://evil.example', 'Content-Type': 'application/json' },
+      data: { identifier: 'admin' },
     });
-    expect(apiStatus).toEqual({ status: 403, code: 'SSO_REQUIRED' });
+    expect(crossOriginRes.status()).toBe(403);
 
     await auth.signOut();
     expect(errors).toEqual([]);

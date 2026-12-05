@@ -188,6 +188,17 @@ export const translations = {
     totalRequestsLabel: 'Total Requests',
     ssoRequiredNotice:
       'Approval and non-member role actions are enabled only when signed in with Google SSO. Standard member submissions remain active.',
+    currentPassword: 'Current Password',
+    currentPasswordPlaceholder: 'Enter current password',
+    firstRunAdminSetup: 'First-Run Administrator Setup',
+    firstRunAdminDesc:
+      'No administrator password is configured yet. Create an initial password (min 8 chars) to sign in.',
+    claimAdminPassword: 'Set Initial Admin Password',
+    haveResetToken: 'Already have a reset token? Reset password',
+    requestResetToken: 'Back to recovery request',
+    resetTokenLabel: 'Reset Token',
+    resetPasswordAction: 'Reset Password',
+    issueResetToken: 'Issue 30m Reset Token',
   },
   ta: {
     appName: 'கிராம நல நிதி',
@@ -376,5 +387,16 @@ export const translations = {
     totalRequestsLabel: 'மொத்த கோரிக்கைகள்',
     ssoRequiredNotice:
       'ஒப்புதல் மற்றும் உறுப்பினர் அல்லாத பிற பொறுப்பு செயல்பாடுகள் Google SSO உள்நுழைவின் போது மட்டுமே அனுமதிக்கப்படும். உறுப்பினர் செயல்பாடுகள் தொடரும்.',
+    currentPassword: 'தற்போதைய கடவுச்சொல்',
+    currentPasswordPlaceholder: 'தற்போதைய கடவுச்சொல்லை உள்ளிடவும்',
+    firstRunAdminSetup: 'முதல்முறை நிர்வாகி அமைப்பு',
+    firstRunAdminDesc:
+      'நிர்வாகி கடவுச்சொல் இன்னும் அமைக்கப்படவில்லை. உள்நுழைய ஆரம்ப கடவுச்சொல்லை உருவாக்கவும்.',
+    claimAdminPassword: 'ஆரம்ப நிர்வாகி கடவுச்சொல்லை அமை',
+    haveResetToken: 'மீட்பு குறியீடு உள்ளதா? கடவுச்சொல்லை மீட்டமைக்கவும்',
+    requestResetToken: 'மீட்பு கோரிக்கைக்குத் திரும்பு',
+    resetTokenLabel: 'மீட்பு குறியீடு (Reset Token)',
+    resetPasswordAction: 'கடவுச்சொல்லை மீட்டமை',
+    issueResetToken: '30 நிமிட மீட்பு குறியீடு உருவாக்கு',
   },
 } as const;
