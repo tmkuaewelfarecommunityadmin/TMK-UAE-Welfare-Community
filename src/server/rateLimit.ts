@@ -1,9 +1,21 @@
+import dns from 'dns/promises';
+import net from 'net';
+import type express from 'express';
 import { sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { rateLimitBuckets } from '../db/schema.ts';
 import { checkRateLimit } from './crypto.ts';
 
 let lastCleanupAt = 0;
+
+/**
+ * Extracts client IP via Express's trusted-proxy-aware `req.ip` (`trust proxy = 1`)
+ * rather than reading the spoofable leftmost `X-Forwarded-For` header directly.
+ */
+export function getTrustedClientIp(req: Pick<express.Request, 'ip' | 'socket'>): string {
+  const candidate = req.ip || req.socket?.remoteAddress || 'unknown';
+  return String(candidate).trim() || 'unknown';
+}
 
 /**
  * Shared PostgreSQL-backed fixed/sliding-window rate limiter safe across
@@ -58,8 +70,36 @@ export async function checkDistributedRateLimit(
   }
 }
 
+export function isPrivateOrReservedIp(ip: string): boolean {
+  const cleanIp = ip.replace(/^::ffff:/i, '').trim().toLowerCase();
+  const kind = net.isIP(cleanIp);
+  if (kind === 4) {
+    const octets = cleanIp.split('.').map(Number);
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return true;
+    }
+    const [a, b] = octets;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  if (kind === 6) {
+    if (cleanIp === '::' || cleanIp === '::1') return true;
+    if (cleanIp.startsWith('fc') || cleanIp.startsWith('fd')) return true;
+    if (cleanIp.startsWith('fe8') || cleanIp.startsWith('fe9') || cleanIp.startsWith('fea') || cleanIp.startsWith('feb')) {
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
 /**
  * Validates outbound webhook URLs (if configured) against private/link-local SSRF ranges.
+ * Production, staging, and dev Cloud Run environments strictly require HTTPS.
  */
 export function validateSafeOutboundWebhookUrl(rawUrl: string): URL | null {
   const trimmed = rawUrl.trim();
@@ -70,23 +110,41 @@ export function validateSafeOutboundWebhookUrl(rawUrl: string): URL | null {
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+  if (parsed.username || parsed.password) {
     return null;
   }
+  const appEnv = (process.env.APP_ENV || '').trim().toLowerCase();
+  const requireHttps =
+    process.env.NODE_ENV === 'production' || appEnv === 'prod' || appEnv === 'stage' || appEnv === 'dev';
+  if (requireHttps) {
+    if (parsed.protocol !== 'https:') return null;
+  } else if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return null;
+  }
+
   const host = parsed.hostname.toLowerCase();
   if (
     host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '::1' ||
     host === '0.0.0.0' ||
-    host === '169.254.169.254' ||
-    host.startsWith('10.') ||
-    host.startsWith('192.168.') ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
     host.endsWith('.internal') ||
-    host.endsWith('.local')
+    host.endsWith('.local') ||
+    (net.isIP(host) !== 0 && isPrivateOrReservedIp(host))
   ) {
     return null;
   }
   return parsed;
+}
+
+export async function assertSafeWebhookDestination(parsed: URL): Promise<boolean> {
+  const host = parsed.hostname.toLowerCase();
+  if (net.isIP(host) !== 0) {
+    return !isPrivateOrReservedIp(host);
+  }
+  try {
+    const records = await dns.lookup(host, { all: true });
+    if (!records || records.length === 0) return false;
+    return records.every((rec) => !isPrivateOrReservedIp(rec.address));
+  } catch {
+    return false;
+  }
 }

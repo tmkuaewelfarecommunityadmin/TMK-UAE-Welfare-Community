@@ -6,9 +6,13 @@ import {
   validateSessionSecretForStartup,
   verifySessionToken,
 } from '../../src/server/crypto.ts';
-import { validateSafeOutboundWebhookUrl } from '../../src/server/rateLimit.ts';
+import {
+  getTrustedClientIp,
+  validateSafeOutboundWebhookUrl,
+} from '../../src/server/rateLimit.ts';
 import {
   detectBinaryMimeType,
+  MAX_ATTACHMENT_BYTES,
   sanitizeUploadFileName,
   validateAttachmentPayload,
   validateAvatarDataUrl,
@@ -16,11 +20,17 @@ import {
 } from '../../src/server/upload.ts';
 
 const ORIGINAL_NODE_ENV = process.env.NODE_ENV;
+const ORIGINAL_APP_ENV = process.env.APP_ENV;
 const ORIGINAL_SESSION_SECRET = process.env.SESSION_SECRET;
 const ORIGINAL_REQUIRE_SESSION_SECRET = process.env.REQUIRE_SESSION_SECRET;
 
 afterEach(() => {
   process.env.NODE_ENV = ORIGINAL_NODE_ENV;
+  if (ORIGINAL_APP_ENV === undefined) {
+    delete process.env.APP_ENV;
+  } else {
+    process.env.APP_ENV = ORIGINAL_APP_ENV;
+  }
   if (ORIGINAL_SESSION_SECRET === undefined) {
     delete process.env.SESSION_SECRET;
   } else {
@@ -34,13 +44,23 @@ afterEach(() => {
 });
 
 describe('security hardening controls', () => {
-  it('uses a 256-bit runtime key fallback when SESSION_SECRET is unset and fails closed when REQUIRE_SESSION_SECRET=true', () => {
+  it('uses runtime fallback only in non-deployed preview and fails closed in deployed APP_ENV or REQUIRE_SESSION_SECRET=true', () => {
     process.env.NODE_ENV = 'production';
+    delete process.env.APP_ENV;
     delete process.env.SESSION_SECRET;
     delete process.env.REQUIRE_SESSION_SECRET;
     expect(() => validateSessionSecretForStartup()).not.toThrow();
     expect(getSessionSecret()).toMatch(/^[a-f0-9]{64}$/);
 
+    // Deployed environments must fail closed without a strong SESSION_SECRET
+    for (const deployedEnv of ['dev', 'stage', 'prod']) {
+      process.env.APP_ENV = deployedEnv;
+      delete process.env.SESSION_SECRET;
+      expect(() => validateSessionSecretForStartup()).toThrow(/SESSION_SECRET/i);
+      expect(() => getSessionSecret()).toThrow(/SESSION_SECRET/i);
+    }
+
+    delete process.env.APP_ENV;
     process.env.REQUIRE_SESSION_SECRET = 'true';
     expect(() => validateSessionSecretForStartup()).toThrow(/SESSION_SECRET/i);
     expect(() => getSessionSecret()).toThrow(/SESSION_SECRET/i);
@@ -49,6 +69,7 @@ describe('security hardening controls', () => {
     expect(() => getSessionSecret()).toThrow(/SESSION_SECRET/i);
 
     process.env.SESSION_SECRET = '0123456789abcdef0123456789abcdef';
+    process.env.APP_ENV = 'prod';
     expect(() => validateSessionSecretForStartup()).not.toThrow();
     expect(getSessionSecret()).toBe('0123456789abcdef0123456789abcdef');
   });
@@ -65,7 +86,7 @@ describe('security hardening controls', () => {
     expect(verified?.userId).toBe('u1');
   });
 
-  it('validates upload magic bytes and rejects MIME-spoofed files, HTML, and SVG', () => {
+  it('validates upload extension, declared MIME, binary magic bytes, and size limits', () => {
     // Valid minimal 1x1 PNG header + bytes
     const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
     expect(detectBinaryMimeType(pngBytes)).toBe('image/png');
@@ -79,6 +100,15 @@ describe('security hardening controls', () => {
     expect(validAttachment?.fileName).not.toContain('..');
     expect(validAttachment?.fileName).not.toContain('/');
 
+    // Extension mismatch (.html filename with PNG MIME + PNG bytes) rejected
+    expect(() =>
+      validateAttachmentPayload({
+        fileName: 'polyglot.html',
+        mimeType: 'image/png',
+        fileDataBase64: pngBytes.toString('base64'),
+      })
+    ).toThrow(/extension/i);
+
     // Valid PDF signature
     const pdfBytes = Buffer.from('%PDF-1.7\n1 0 obj\n', 'ascii');
     expect(detectBinaryMimeType(pdfBytes)).toBe('application/pdf');
@@ -89,6 +119,27 @@ describe('security hardening controls', () => {
         fileDataBase64: pdfBytes.toString('base64'),
       })?.mimeType
     ).toBe('application/pdf');
+
+    // Malformed PDF version (%PDF-9.x) rejected
+    const badPdfBytes = Buffer.from('%PDF-9.0\n1 0 obj\n', 'ascii');
+    expect(detectBinaryMimeType(badPdfBytes)).toBeNull();
+    expect(() =>
+      validateAttachmentPayload({
+        fileName: 'bad.pdf',
+        mimeType: 'application/pdf',
+        fileDataBase64: badPdfBytes.toString('base64'),
+      })
+    ).toThrow(/signature/i);
+
+    // Oversized base64 rejected pre-allocation
+    const oversizedBase64 = 'A'.repeat(Math.ceil(((MAX_ATTACHMENT_BYTES + 1024) * 4) / 3) + 4);
+    expect(() =>
+      validateAttachmentPayload({
+        fileName: 'huge.png',
+        mimeType: 'image/png',
+        fileDataBase64: oversizedBase64,
+      })
+    ).toThrow(/2 MB/i);
 
     // Spoofed HTML payload pretending to be PNG
     const htmlSpoof = Buffer.from('<script>alert(1)</script>', 'utf8').toString('base64');
@@ -124,10 +175,11 @@ describe('security hardening controls', () => {
     expect(sanitizeUploadFileName('../a\\b/c.pdf')).toBe('__a_b_c.pdf');
   });
 
-  it('blocks private, loopback, and metadata IP addresses for outbound webhook URLs (SSRF defense)', () => {
+  it('blocks SSRF targets, embedded credentials, and non-HTTPS webhooks in production', () => {
     expect(validateSafeOutboundWebhookUrl('https://hooks.example.org/reset')?.href).toBe(
       'https://hooks.example.org/reset'
     );
+    expect(validateSafeOutboundWebhookUrl('https://user:pass@hooks.example.org/reset')).toBeNull();
     expect(validateSafeOutboundWebhookUrl('http://127.0.0.1:8080/hook')).toBeNull();
     expect(validateSafeOutboundWebhookUrl('http://localhost:3000/hook')).toBeNull();
     expect(validateSafeOutboundWebhookUrl('http://169.254.169.254/latest/meta-data')).toBeNull();
@@ -136,5 +188,20 @@ describe('security hardening controls', () => {
     expect(validateSafeOutboundWebhookUrl('https://172.16.0.10/hook')).toBeNull();
     expect(validateSafeOutboundWebhookUrl('ftp://hooks.example.org/file')).toBeNull();
     expect(validateSafeOutboundWebhookUrl('not-a-url')).toBeNull();
+
+    process.env.NODE_ENV = 'production';
+    process.env.APP_ENV = 'prod';
+    expect(validateSafeOutboundWebhookUrl('http://hooks.example.org/reset')).toBeNull();
+    expect(validateSafeOutboundWebhookUrl('https://hooks.example.org/reset')?.href).toBe(
+      'https://hooks.example.org/reset'
+    );
+  });
+
+  it('extracts client IP from trusted req.ip rather than spoofable headers', () => {
+    const req = {
+      ip: '203.0.113.50',
+      socket: { remoteAddress: '10.0.0.1' } as any,
+    };
+    expect(getTrustedClientIp(req)).toBe('203.0.113.50');
   });
 });

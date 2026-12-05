@@ -2,11 +2,12 @@ import { expect, test } from '@playwright/test';
 import { AuthDriver } from '../drivers/AuthDriver';
 import { GovernanceDriver } from '../drivers/GovernanceDriver';
 
-const ADMIN_USER = process.env.E2E_ADMIN_USERNAME || 'admin';
-const ADMIN_PASS = process.env.E2E_ADMIN_PASSWORD || 'admin@54321';
+const ADMIN_USER = process.env.E2E_ADMIN_USERNAME || '';
+const ADMIN_PASS = process.env.E2E_ADMIN_PASSWORD || '';
 
 test.describe('Authentication & SSO Governance Enforcement Spec', () => {
   test('rejects invalid credentials with an accessible alert', async ({ page }) => {
+    expect(ADMIN_USER).toBeTruthy();
     const auth = new AuthDriver(page);
     await auth.signInWithUsername(ADMIN_USER, 'WrongPassword!123');
     await expect(page.getByRole('alert')).toBeVisible({ timeout: 10_000 });
@@ -15,6 +16,9 @@ test.describe('Authentication & SSO Governance Enforcement Spec', () => {
   test('password login signs in, enforces Google SSO for privileged mutations across modules, and signs out', async ({
     page,
   }) => {
+    expect(ADMIN_USER).toBeTruthy();
+    expect(ADMIN_PASS).toBeTruthy();
+
     const errors: string[] = [];
     page.on('pageerror', (err) => errors.push(err.message));
 
@@ -91,7 +95,10 @@ test.describe('Authentication & SSO Governance Enforcement Spec', () => {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${loginJson.token}`,
           },
-          body: JSON.stringify({ currentPassword: 'WrongCurrentPassword!', newPassword: 'NewStrongPassword!99' }),
+          body: JSON.stringify({
+            currentPassword: 'WrongCurrentPassword!',
+            newPassword: 'NewStrongPassword!99',
+          }),
         });
 
         // 3. SEC-007: Non-UUID route params return 400 cleanly instead of 500
@@ -136,7 +143,7 @@ test.describe('Authentication & SSO Governance Enforcement Spec', () => {
     // SEC-009: Cross-origin state-changing API requests are blocked (403)
     const crossOriginRes = await page.request.post('/api/auth/forgot-password', {
       headers: { Origin: 'https://evil.example', 'Content-Type': 'application/json' },
-      data: { identifier: 'admin' },
+      data: { identifier: 'nonexistent-check' },
     });
     expect(crossOriginRes.status()).toBe(403);
 

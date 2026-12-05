@@ -1,9 +1,19 @@
+import path from 'path';
+
 export const ALLOWED_ATTACHMENT_MIME_TYPES = new Set([
   'image/png',
   'image/jpeg',
   'image/webp',
   'application/pdf',
 ]);
+
+const EXTENSION_TO_ALLOWED_MIMES: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.pdf': 'application/pdf',
+};
 
 export const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024; // 2 MB
 export const MAX_AVATAR_BYTES = 1 * 1024 * 1024; // 1 MB
@@ -43,8 +53,12 @@ export function detectBinaryMimeType(buf: Buffer): string | null {
     return 'image/webp';
   }
 
-  // PDF: %PDF-
-  if (buf.length >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-') {
+  // PDF: %PDF-1.x or %PDF-2.x
+  if (
+    buf.length >= 8 &&
+    buf.subarray(0, 5).toString('ascii') === '%PDF-' &&
+    (buf[5] === 0x31 || buf[5] === 0x32)
+  ) {
     return 'application/pdf';
   }
 
@@ -61,14 +75,18 @@ export function sanitizeUploadFileName(rawName: unknown): string {
   return base || 'proof';
 }
 
-function decodeStrictBase64(rawBase64: string): Buffer {
+function decodeStrictBase64(rawBase64: string, maxBytes: number, errorMessage: string): Buffer {
   const normalized = rawBase64.replace(/\s+/g, '');
   if (!normalized || normalized.length % 4 !== 0 || !STRICT_BASE64_REGEX.test(normalized)) {
     throw new Error('Uploaded file data is malformed base64.');
   }
+  const estimatedDecodedBytes = Math.ceil((normalized.length * 3) / 4);
+  if (estimatedDecodedBytes > maxBytes + 3) {
+    throw new Error(errorMessage);
+  }
   const buf = Buffer.from(normalized, 'base64');
-  if (buf.length === 0) {
-    throw new Error('Uploaded file cannot be empty.');
+  if (buf.length === 0 || buf.length > maxBytes) {
+    throw new Error(errorMessage);
   }
   return buf;
 }
@@ -90,16 +108,23 @@ export function validateAttachmentPayload(att: unknown): {
     throw new Error('Unsupported attachment type. Allowed: PNG, JPG, WEBP, PDF.');
   }
 
-  const buf = decodeStrictBase64(cleanBase64);
-  if (buf.length > MAX_ATTACHMENT_BYTES) {
-    throw new Error('Attachment must be non-empty and under 2 MB.');
+  const ext = path.posix.extname(fileName).toLowerCase();
+  const expectedMimeForExt = EXTENSION_TO_ALLOWED_MIMES[ext];
+  if (!expectedMimeForExt || expectedMimeForExt !== declaredMime) {
+    throw new Error('Uploaded file extension does not match its declared file type.');
   }
+
+  const buf = decodeStrictBase64(
+    cleanBase64,
+    MAX_ATTACHMENT_BYTES,
+    'Attachment must be non-empty and under 2 MB.'
+  );
 
   const detectedMime = detectBinaryMimeType(buf);
   if (!detectedMime || !ALLOWED_ATTACHMENT_MIME_TYPES.has(detectedMime)) {
     throw new Error('Uploaded file signature does not match a valid PNG, JPG, WEBP, or PDF.');
   }
-  if (detectedMime !== declaredMime) {
+  if (detectedMime !== declaredMime || detectedMime !== expectedMimeForExt) {
     throw new Error('Uploaded file content does not match its declared file type.');
   }
 
@@ -121,10 +146,11 @@ export function validateAvatarDataUrl(raw: unknown): string | null {
     throw new Error('Avatar photo must be a valid PNG, JPG, or WEBP image.');
   }
   const declaredMime = `image/${match[1]}`;
-  const buf = decodeStrictBase64(match[2]);
-  if (buf.length > MAX_AVATAR_BYTES) {
-    throw new Error('Avatar photo must be non-empty and under 1 MB.');
-  }
+  const buf = decodeStrictBase64(
+    match[2],
+    MAX_AVATAR_BYTES,
+    'Avatar photo must be non-empty and under 1 MB.'
+  );
   const detectedMime = detectBinaryMimeType(buf);
   if (detectedMime !== declaredMime) {
     throw new Error('Avatar photo binary signature does not match PNG, JPG, or WEBP.');
@@ -145,10 +171,11 @@ export function validateSlideImageUrl(raw: unknown): string {
     throw new Error('Slide images must be valid PNG, JPG, or WEBP files.');
   }
   const declaredMime = `image/${match[1]}`;
-  const buf = decodeStrictBase64(match[2]);
-  if (buf.length > MAX_SLIDE_BYTES) {
-    throw new Error('Each slider photo must be under 1.5 MB.');
-  }
+  const buf = decodeStrictBase64(
+    match[2],
+    MAX_SLIDE_BYTES,
+    'Each slider photo must be under 1.5 MB.'
+  );
   const detectedMime = detectBinaryMimeType(buf);
   if (detectedMime !== declaredMime) {
     throw new Error('Slide image binary signature does not match PNG, JPG, or WEBP.');

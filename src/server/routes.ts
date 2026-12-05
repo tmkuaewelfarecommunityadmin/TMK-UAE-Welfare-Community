@@ -28,6 +28,7 @@ import {
   requireAuth,
   requireRole,
   requireSsoForPrivileged,
+  verifyFirebaseBearerToken,
   type AuthedRequest,
   type RoleCode,
 } from './auth.ts';
@@ -45,8 +46,19 @@ import {
   postBalancedTransaction,
   toMinorUnits,
 } from './ledger.ts';
-import { checkDistributedRateLimit, validateSafeOutboundWebhookUrl } from './rateLimit.ts';
-import { DEFAULT_ADMIN_USERNAME, ensureReferenceData } from './seed.ts';
+import {
+  assertSafeWebhookDestination,
+  checkDistributedRateLimit,
+  getTrustedClientIp,
+  validateSafeOutboundWebhookUrl,
+} from './rateLimit.ts';
+import {
+  ensureReferenceData,
+  getConfiguredAdminUsername,
+  getInitialOwnerEmail,
+  isPredictableAdminUsername,
+} from './seed.ts';
+import { adminAuth } from '../lib/firebase-admin.ts';
 import {
   detectBinaryMimeType,
   sanitizeUploadFileName,
@@ -56,9 +68,28 @@ import {
 } from './upload.ts';
 
 const DEFAULT_AED_TO_INR_REPORTING_RATE = 22.5;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function getClientIp(req: express.Request): string {
-  return (req.headers['x-forwarded-for']?.toString().split(',')[0] || req.ip || 'unknown').trim();
+  return getTrustedClientIp(req);
+}
+
+function isValidEmail(email: string): boolean {
+  return EMAIL_REGEX.test(email);
+}
+
+function signWebhookPayload(secret: string, bodyJson: string): {
+  timestamp: string;
+  nonce: string;
+  signature: string;
+} {
+  const timestamp = Math.floor(Date.now() / 1000).toString();
+  const nonce = crypto.randomBytes(12).toString('hex');
+  const signature = crypto
+    .createHmac('sha256', secret)
+    .update(`${timestamp}.${nonce}.${bodyJson}`)
+    .digest('hex');
+  return { timestamp, nonce, signature };
 }
 
 function isValidCurrency(c: unknown): c is 'INR' | 'AED' {
@@ -112,22 +143,46 @@ export function createApiRouter(): express.Router {
     try {
       await ensureReferenceData();
       const envPasswordConfigured = Boolean((process.env.SEED_ADMIN_PASSWORD || '').trim());
-      if (envPasswordConfigured) {
-        return res.json({ requiresAdminSetup: false, adminUsername: DEFAULT_ADMIN_USERNAME });
+      const adminUsername = getConfiguredAdminUsername();
+      const bootstrapTokenConfigured = (process.env.BOOTSTRAP_SETUP_TOKEN || '').trim().length >= 24;
+      const ownerEmail = getInitialOwnerEmail();
+
+      if (envPasswordConfigured || !adminUsername || (!bootstrapTokenConfigured && !ownerEmail)) {
+        return res.json({ requiresAdminSetup: false });
       }
-      const [adminAccount] = await db
+
+      const [existingInitializedAdmin] = await db
+        .select({ id: userAccounts.id })
+        .from(userAccounts)
+        .innerJoin(memberRoles, eq(userAccounts.memberId, memberRoles.memberId))
+        .innerJoin(roles, eq(memberRoles.roleId, roles.id))
+        .where(
+          and(
+            eq(roles.code, 'admin'),
+            sql`(${userAccounts.passwordHash} IS NOT NULL OR ${userAccounts.authUserId} IS NOT NULL)`
+          )
+        )
+        .limit(1);
+
+      if (existingInitializedAdmin) {
+        return res.json({ requiresAdminSetup: false });
+      }
+
+      const [unclaimedAdmin] = await db
         .select({
           id: userAccounts.id,
-          username: userAccounts.username,
           hasPassword: sql<boolean>`${userAccounts.passwordHash} IS NOT NULL`,
+          hasGoogleLink: sql<boolean>`${userAccounts.authUserId} IS NOT NULL`,
         })
         .from(userAccounts)
-        .where(sql`LOWER(${userAccounts.username}) = ${DEFAULT_ADMIN_USERNAME}`)
+        .where(sql`LOWER(${userAccounts.username}) = ${adminUsername}`)
         .limit(1);
 
       return res.json({
-        requiresAdminSetup: Boolean(adminAccount && !adminAccount.hasPassword),
-        adminUsername: adminAccount?.username || DEFAULT_ADMIN_USERNAME,
+        requiresAdminSetup: Boolean(
+          unclaimedAdmin && !unclaimedAdmin.hasPassword && !unclaimedAdmin.hasGoogleLink
+        ),
+        requiresBootstrapToken: bootstrapTokenConfigured,
       });
     } catch (error) {
       console.error('Setup status check failed:', error);
@@ -138,7 +193,10 @@ export function createApiRouter(): express.Router {
   router.post('/auth/setup-admin', async (req, res) => {
     try {
       const ip = getClientIp(req);
-      if (!(await checkDistributedRateLimit(`setup-admin:${ip}`, 10, 15 * 60_000))) {
+      if (
+        !(await checkDistributedRateLimit('setup-admin:global', 15, 15 * 60_000)) ||
+        !(await checkDistributedRateLimit(`setup-admin:${ip}`, 10, 15 * 60_000))
+      ) {
         return res.status(429).json({ error: 'Too many setup attempts. Please wait and retry.' });
       }
       if ((process.env.SEED_ADMIN_PASSWORD || '').trim()) {
@@ -146,38 +204,99 @@ export function createApiRouter(): express.Router {
           error: 'Initial admin setup is disabled because SEED_ADMIN_PASSWORD is configured.',
         });
       }
+
+      const adminUsername = getConfiguredAdminUsername();
+      if (!adminUsername) {
+        return res.status(403).json({ error: 'Initial administrator setup is not configured.' });
+      }
+      const appEnv = (process.env.APP_ENV || '').trim().toLowerCase();
+      if ((appEnv === 'prod' || appEnv === 'stage') && isPredictableAdminUsername(adminUsername)) {
+        return res.status(403).json({
+          error: 'Initial administrator username cannot use a predictable default.',
+        });
+      }
+
+      const expectedBootstrapToken = (process.env.BOOTSTRAP_SETUP_TOKEN || '').trim();
+      const providedBootstrapToken = String(
+        req.headers['x-bootstrap-token'] || req.body?.setupToken || ''
+      ).trim();
+      const hasValidBootstrapToken =
+        expectedBootstrapToken.length >= 24 &&
+        providedBootstrapToken.length >= 24 &&
+        timingSafeEqualHex(sha256Hex(providedBootstrapToken), sha256Hex(expectedBootstrapToken));
+
+      let hasValidOwnerSso = false;
+      const authHeader = req.headers.authorization;
+      const ownerEmail = getInitialOwnerEmail();
+      if (!hasValidBootstrapToken && authHeader && authHeader.startsWith('Bearer ') && ownerEmail) {
+        try {
+          const decoded = await verifyFirebaseBearerToken(authHeader.slice('Bearer '.length).trim());
+          hasValidOwnerSso = Boolean(
+            decoded.email_verified === true &&
+              decoded.email &&
+              decoded.email.trim().toLowerCase() === ownerEmail
+          );
+        } catch {
+          hasValidOwnerSso = false;
+        }
+      }
+
+      if (!hasValidBootstrapToken && !hasValidOwnerSso) {
+        return res.status(401).json({
+          error: 'First-run administrator setup requires a valid bootstrap token or verified owner SSO.',
+        });
+      }
+
       await ensureReferenceData();
 
-      const newPassword = String(req.body?.newPassword || '');
+      const newPassword = String(req.body?.newPassword || req.body?.password || '');
       const recoveryEmail = String(req.body?.recoveryEmail || '').trim().toLowerCase() || null;
       if (newPassword.length < 8 || newPassword.length > 128) {
         return res.status(400).json({ error: 'Admin password must be 8 to 128 characters.' });
       }
-      if (recoveryEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recoveryEmail)) {
+      if (recoveryEmail && !isValidEmail(recoveryEmail)) {
         return res.status(400).json({ error: 'Please provide a valid recovery email address.' });
       }
 
       const claimed = await db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(914203)`);
+
+        const initializedAdmin = await tx.execute(sql`
+          SELECT ua.id
+          FROM user_accounts ua
+          INNER JOIN member_roles mr ON mr.member_id = ua.member_id
+          INNER JOIN roles r ON r.id = mr.role_id
+          WHERE r.code = 'admin'
+            AND (ua.password_hash IS NOT NULL OR ua.auth_user_id IS NOT NULL)
+          LIMIT 1
+        `);
+        if (initializedAdmin.rows.length > 0) {
+          throw Object.assign(new Error('Initial administrator has already been initialized.'), {
+            statusCode: 409,
+          });
+        }
+
         const locked = await tx.execute(
-          sql`SELECT id, member_id, username, password_hash, recovery_email FROM user_accounts WHERE LOWER(username) = ${DEFAULT_ADMIN_USERNAME} FOR UPDATE`
+          sql`SELECT id, member_id, username, password_hash, auth_user_id, recovery_email, token_version FROM user_accounts WHERE LOWER(username) = ${adminUsername} FOR UPDATE`
         );
         const row = locked.rows[0] as Record<string, any> | undefined;
         if (!row) {
-          throw Object.assign(new Error('Default admin record unavailable.'), { statusCode: 404 });
+          throw Object.assign(new Error('Initial admin record unavailable.'), { statusCode: 404 });
         }
-        if (row.password_hash) {
+        if (row.password_hash || row.auth_user_id) {
           throw Object.assign(new Error('Initial admin password has already been claimed.'), {
             statusCode: 409,
           });
         }
 
         const nextRecovery = row.recovery_email || recoveryEmail;
+        const nextTokenVersion = Number(row.token_version ?? 1) + 1;
         await tx
           .update(userAccounts)
           .set({
             passwordHash: hashPassword(newPassword),
             recoveryEmail: nextRecovery,
-            tokenVersion: sql`${userAccounts.tokenVersion} + 1`,
+            tokenVersion: nextTokenVersion,
             updatedAt: new Date(),
           })
           .where(eq(userAccounts.id, row.id));
@@ -197,17 +316,32 @@ export function createApiRouter(): express.Router {
           entityType: 'user_account',
           entityId: row.id,
           action: 'first_run_admin_password_claimed',
-          newValues: { hasRecoveryEmail: Boolean(nextRecovery) },
+          newValues: {
+            hasRecoveryEmail: Boolean(nextRecovery),
+            authMode: hasValidOwnerSso ? 'owner_sso' : 'bootstrap_token',
+          },
         });
 
-        return row.username as string;
+        return {
+          id: String(row.id),
+          username: String(row.username),
+          tokenVersion: nextTokenVersion,
+        };
       });
 
-      return res.json({ ok: true, username: claimed });
+      const token = signSessionToken(
+        claimed.id,
+        claimed.username,
+        60 * 60 * 12,
+        claimed.tokenVersion
+      );
+      return res.json({ ok: true, username: claimed.username, token });
     } catch (error: any) {
+      const status = error?.statusCode || 500;
+      if (status === 500) console.error('Initial admin setup failed:', error);
       return res
-        .status(error.statusCode || 500)
-        .json({ error: error.message || 'Unable to complete initial admin setup.' });
+        .status(status)
+        .json({ error: error?.message || 'Unable to complete initial admin setup.' });
     }
   });
 
@@ -224,7 +358,8 @@ export function createApiRouter(): express.Router {
       if (!username || !password) {
         return res.status(400).json({ error: 'Username and password are required.' });
       }
-      if (!(await checkDistributedRateLimit(`login-user:${username}`, 10, 60_000))) {
+      const userRateKey = `login-user:${sha256Hex(username).slice(0, 24)}`;
+      if (!(await checkDistributedRateLimit(userRateKey, 10, 60_000))) {
         return res.status(429).json({ error: 'Too many login attempts. Please wait a minute.' });
       }
 
@@ -306,7 +441,8 @@ export function createApiRouter(): express.Router {
       if (!identifier) {
         return res.status(400).json({ error: 'Username or recovery email is required.' });
       }
-      if (!(await checkDistributedRateLimit(`forgot-id:${identifier}`, 3, 15 * 60_000))) {
+      const identifierRateKey = `forgot-id:${sha256Hex(identifier).slice(0, 24)}`;
+      if (!(await checkDistributedRateLimit(identifierRateKey, 3, 15 * 60_000))) {
         return res.status(429).json({ error: 'Too many recovery attempts. Please try again later.' });
       }
 
@@ -335,26 +471,56 @@ export function createApiRouter(): express.Router {
           .where(eq(userAccounts.id, account.id));
 
         let deliveredViaWebhook = false;
-        const webhookUrl = process.env.PASSWORD_RESET_WEBHOOK_URL
-          ? validateSafeOutboundWebhookUrl(process.env.PASSWORD_RESET_WEBHOOK_URL)
-          : null;
-        if (webhookUrl && account.recoveryEmail) {
-          try {
-            const resp = await fetch(webhookUrl.toString(), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
+        const rawWebhookUrl = (process.env.PASSWORD_RESET_WEBHOOK_URL || '').trim();
+        const webhookSecret = (process.env.PASSWORD_RESET_WEBHOOK_SECRET || '').trim();
+        let webhookFailure = false;
+
+        if (rawWebhookUrl && account.recoveryEmail) {
+          const webhookUrl = validateSafeOutboundWebhookUrl(rawWebhookUrl);
+          const safeDest = webhookUrl ? await assertSafeWebhookDestination(webhookUrl) : false;
+          if (!webhookUrl || !safeDest || webhookSecret.length < 16) {
+            webhookFailure = true;
+          } else {
+            try {
+              const payloadJson = JSON.stringify({
+                event: 'password_reset_requested',
                 username: account.username,
                 recoveryEmail: account.recoveryEmail,
                 resetToken: rawReset,
                 expiresAt: expiresAt.toISOString(),
-              }),
-              signal: AbortSignal.timeout(5000),
-            });
-            deliveredViaWebhook = resp.ok;
-          } catch (deliveryErr) {
-            console.error('Password reset webhook delivery failed:', deliveryErr);
+              });
+              const sig = signWebhookPayload(webhookSecret, payloadJson);
+              const resp = await fetch(webhookUrl.toString(), {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'X-VWCF-Timestamp': sig.timestamp,
+                  'X-VWCF-Nonce': sig.nonce,
+                  'X-VWCF-Signature': `sha256=${sig.signature}`,
+                },
+                body: payloadJson,
+                signal: AbortSignal.timeout(5000),
+              });
+              deliveredViaWebhook = resp.ok;
+              if (!resp.ok) {
+                webhookFailure = true;
+              }
+            } catch (deliveryErr) {
+              webhookFailure = true;
+              console.error('Password reset webhook delivery failed:', deliveryErr);
+            }
           }
+        }
+
+        if (webhookFailure) {
+          await db
+            .update(userAccounts)
+            .set({
+              resetTokenHash: null,
+              resetTokenExpiresAt: null,
+              updatedAt: new Date(),
+            })
+            .where(eq(userAccounts.id, account.id));
         }
 
         await recordAudit(db, {
@@ -364,10 +530,14 @@ export function createApiRouter(): express.Router {
           actorRoleCodes: ['self'],
           entityType: 'user_account',
           entityId: account.id,
-          action: 'password_reset_requested',
+          action: webhookFailure ? 'password_reset_delivery_failed' : 'password_reset_requested',
           newValues: {
             hasRecoveryEmail: Boolean(account.recoveryEmail),
-            deliveryMode: deliveredViaWebhook ? 'webhook' : 'admin_assisted',
+            deliveryMode: deliveredViaWebhook
+              ? 'webhook'
+              : webhookFailure
+                ? 'webhook_failed_cleared'
+                : 'admin_assisted',
           },
         });
       }
@@ -394,52 +564,82 @@ export function createApiRouter(): express.Router {
           error: 'Valid username, reset token, and password (8 to 128 chars) are required.',
         });
       }
-      if (!(await checkDistributedRateLimit(`reset-user:${username}`, 5, 15 * 60_000))) {
+      const resetUserRateKey = `reset-user:${sha256Hex(username).slice(0, 24)}`;
+      if (!(await checkDistributedRateLimit(resetUserRateKey, 5, 15 * 60_000))) {
         return res.status(429).json({ error: 'Too many reset attempts for this account.' });
       }
 
-      const [account] = await db
-        .select()
-        .from(userAccounts)
-        .where(sql`LOWER(${userAccounts.username}) = ${username}`)
-        .limit(1);
-
       const candidateHash = sha256Hex(resetToken);
-      const tokenMatches =
-        Boolean(account?.resetTokenHash) &&
-        Boolean(account?.resetTokenExpiresAt) &&
-        account!.resetTokenExpiresAt!.getTime() >= Date.now() &&
-        timingSafeEqualHex(account!.resetTokenHash!, candidateHash);
 
-      if (!account || account.status !== 'active' || !tokenMatches) {
-        return res.status(400).json({ error: 'Invalid or expired reset token.' });
-      }
+      const updatedAccount = await db.transaction(async (tx) => {
+        const locked = await tx.execute(sql`
+          SELECT id, member_id, username, status, auth_user_id, reset_token_hash, reset_token_expires_at, recovery_email
+          FROM user_accounts
+          WHERE LOWER(username) = ${username}
+          FOR UPDATE
+        `);
+        const row = locked.rows[0] as Record<string, any> | undefined;
+        const expiresAt = row?.reset_token_expires_at ? new Date(row.reset_token_expires_at) : null;
+        const tokenMatches =
+          Boolean(row?.reset_token_hash) &&
+          Boolean(expiresAt) &&
+          expiresAt!.getTime() >= Date.now() &&
+          timingSafeEqualHex(String(row!.reset_token_hash), candidateHash);
 
-      await db
-        .update(userAccounts)
-        .set({
-          passwordHash: hashPassword(newPassword),
-          resetTokenHash: null,
-          resetTokenExpiresAt: null,
-          tokenVersion: sql`${userAccounts.tokenVersion} + 1`,
-          updatedAt: new Date(),
-        })
-        .where(eq(userAccounts.id, account.id));
+        if (!row || row.status !== 'active' || !tokenMatches) {
+          throw Object.assign(new Error('Invalid or expired reset token.'), { statusCode: 400 });
+        }
 
-      await recordAudit(db, {
-        actorUserId: account.id,
-        actorMemberId: account.memberId,
-        actorUsername: account.username,
-        actorRoleCodes: ['self'],
-        entityType: 'user_account',
-        entityId: account.id,
-        action: 'password_reset_completed',
+        const updatedRows = await tx
+          .update(userAccounts)
+          .set({
+            passwordHash: hashPassword(newPassword),
+            resetTokenHash: null,
+            resetTokenExpiresAt: null,
+            tokenVersion: sql`${userAccounts.tokenVersion} + 1`,
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(userAccounts.id, String(row.id)),
+              eq(userAccounts.resetTokenHash, candidateHash),
+              sql`${userAccounts.resetTokenExpiresAt} >= NOW()`,
+              eq(userAccounts.status, 'active')
+            )
+          )
+          .returning({ id: userAccounts.id });
+
+        if (updatedRows.length !== 1) {
+          throw Object.assign(new Error('Invalid or expired reset token.'), { statusCode: 400 });
+        }
+
+        await recordAudit(tx, {
+          actorUserId: String(row.id),
+          actorMemberId: row.member_id ? String(row.member_id) : null,
+          actorUsername: String(row.username),
+          actorRoleCodes: ['self'],
+          entityType: 'user_account',
+          entityId: String(row.id),
+          action: 'password_reset_completed',
+        });
+
+        return {
+          id: String(row.id),
+          username: String(row.username),
+          authUserId: row.auth_user_id ? String(row.auth_user_id) : null,
+          recoveryEmail: row.recovery_email ? String(row.recovery_email) : null,
+        };
       });
 
+      if (updatedAccount.authUserId) {
+        await adminAuth.revokeRefreshTokens(updatedAccount.authUserId).catch(() => {});
+      }
+
       return res.json({ message: 'Password updated successfully. You may now sign in.' });
-    } catch (error) {
-      console.error('Reset password error:', error);
-      return res.status(500).json({ error: 'Failed to reset password.' });
+    } catch (error: any) {
+      const status = error?.statusCode || 500;
+      if (status === 500) console.error('Reset password error:', error);
+      return res.status(status).json({ error: error?.message || 'Failed to reset password.' });
     }
   });
 
@@ -1534,6 +1734,10 @@ export function createApiRouter(): express.Router {
             error: 'English full name and non-negative expected contribution are required.',
           });
         }
+        const memberEmail = String(body.email || '').trim().toLowerCase() || null;
+        if (memberEmail && !isValidEmail(memberEmail)) {
+          return res.status(400).json({ error: 'Please provide a valid email address.' });
+        }
 
         const created = await db.transaction(async (tx) => {
           let memberNumber = providedMemberNumber;
@@ -1560,7 +1764,7 @@ export function createApiRouter(): express.Router {
               fullNameEn,
               fullNameTa: String(body.fullNameTa || '').trim() || null,
               phoneNumber: String(body.phoneNumber || '').trim() || null,
-              email: String(body.email || '').trim().toLowerCase() || null,
+              email: memberEmail,
               streetEn: String(body.streetEn || '').trim() || null,
               streetTa: String(body.streetTa || '').trim() || null,
               locationEn: String(body.locationEn || '').trim() || null,
@@ -1644,6 +1848,13 @@ export function createApiRouter(): express.Router {
         if (!Number.isFinite(expectedAmt) || expectedAmt < 0) {
           return res.status(400).json({ error: 'Expected contribution cannot be negative.' });
         }
+        const nextEmail =
+          body.email !== undefined
+            ? String(body.email || '').trim().toLowerCase() || null
+            : existing.email;
+        if (body.email !== undefined && nextEmail && !isValidEmail(nextEmail)) {
+          return res.status(400).json({ error: 'Please provide a valid email address.' });
+        }
 
         const updated = await db.transaction(async (tx) => {
           const nextStatus =
@@ -1662,10 +1873,7 @@ export function createApiRouter(): express.Router {
                 body.phoneNumber !== undefined
                   ? String(body.phoneNumber).trim() || null
                   : existing.phoneNumber,
-              email:
-                body.email !== undefined
-                  ? String(body.email).trim().toLowerCase() || null
-                  : existing.email,
+              email: nextEmail,
               streetEn:
                 body.streetEn !== undefined
                   ? String(body.streetEn).trim() || null
@@ -1750,6 +1958,9 @@ export function createApiRouter(): express.Router {
         if (!username || username.length < 3) {
           return res.status(400).json({ error: 'Username must be at least 3 characters.' });
         }
+        if (recoveryEmail && !isValidEmail(recoveryEmail)) {
+          return res.status(400).json({ error: 'Please provide a valid recovery email address.' });
+        }
         if (password && (password.length < 8 || password.length > 128)) {
           return res.status(400).json({ error: 'Password must be 8-128 characters if provided.' });
         }
@@ -1767,7 +1978,8 @@ export function createApiRouter(): express.Router {
             .limit(1);
 
           if (existing) {
-            const shouldBumpTokenVersion = Boolean(password) || status === 'disabled';
+            const shouldBumpTokenVersion =
+              Boolean(password) || status === 'disabled' || username !== existing.username;
             const [updated] = await tx
               .update(userAccounts)
               .set({
@@ -1823,6 +2035,10 @@ export function createApiRouter(): express.Router {
           });
           return created;
         });
+
+        if (status === 'disabled' && result.authUserId) {
+          await adminAuth.revokeRefreshTokens(result.authUserId).catch(() => {});
+        }
 
         return res.json({
           account: {
@@ -1914,6 +2130,15 @@ export function createApiRouter(): express.Router {
               });
             }
           }
+
+          await tx
+            .update(userAccounts)
+            .set({
+              tokenVersion: sql`${userAccounts.tokenVersion} + 1`,
+              updatedAt: new Date(),
+              updatedBy: auth.userAccountId,
+            })
+            .where(eq(userAccounts.memberId, memberId));
 
           await recordAudit(tx, {
             actorUserId: auth.userAccountId,
@@ -2291,6 +2516,9 @@ export function createApiRouter(): express.Router {
   router.post('/contributions/payments', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const auth = req.auth!;
+      if (!(await checkDistributedRateLimit(`pay-submit:${auth.userAccountId}`, 30, 15 * 60_000))) {
+        return res.status(429).json({ error: 'Too many contribution submissions. Please wait and retry.' });
+      }
       const body = req.body || {};
       const canRecordForOthers =
         auth.authMethod === 'sso' &&
@@ -2473,6 +2701,9 @@ export function createApiRouter(): express.Router {
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
+        if (!(await checkDistributedRateLimit(`pay-approve:${auth.userAccountId}`, 60, 15 * 60_000))) {
+          return res.status(429).json({ error: 'Too many approval actions. Please wait and retry.' });
+        }
         const submissionId = String(req.params.id || '').trim();
         if (!isValidUuid(submissionId)) {
           return res.status(400).json({ error: 'Invalid payment submission ID.' });
@@ -2951,14 +3182,17 @@ export function createApiRouter(): express.Router {
       if (!isValidUuid(attId)) {
         return res.status(400).json({ error: 'Invalid attachment ID.' });
       }
-      const [att] = await db.select().from(attachments).where(eq(attachments.id, attId)).limit(1);
-      if (!att) {
-        return res.status(404).json({ error: 'Attachment not found.' });
-      }
-
       const isPrivileged = auth.roles.some((r) =>
         ['admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
       );
+      const [att] = await db.select().from(attachments).where(eq(attachments.id, attId)).limit(1);
+      if (!att) {
+        if (!isPrivileged) {
+          return res.status(403).json({ error: 'Forbidden: Not authorized to view this file.' });
+        }
+        return res.status(404).json({ error: 'Attachment not found.' });
+      }
+
       let isAuthorized = isPrivileged || att.uploadedByUserId === auth.userAccountId;
       if (!isAuthorized && att.entityType === 'payment_submission') {
         const [linkedPay] = await db
@@ -3388,6 +3622,9 @@ export function createApiRouter(): express.Router {
   router.post('/assistance', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const auth = req.auth!;
+      if (!(await checkDistributedRateLimit(`asst-submit:${auth.userAccountId}`, 20, 15 * 60_000))) {
+        return res.status(429).json({ error: 'Too many assistance requests. Please wait and retry.' });
+      }
       const body = req.body || {};
       const beneficiaryNameEn = String(body.beneficiaryNameEn || '').trim();
       const rawReasonId = typeof body.reasonId === 'string' ? body.reasonId.trim() : '';
@@ -3536,6 +3773,9 @@ export function createApiRouter(): express.Router {
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
+        if (!(await checkDistributedRateLimit(`asst-vote:${auth.userAccountId}`, 60, 15 * 60_000))) {
+          return res.status(429).json({ error: 'Too many committee vote actions. Please wait and retry.' });
+        }
         if (!auth.memberId) {
           return res.status(403).json({ error: 'Committee voter must be linked to a member record.' });
         }
@@ -3695,6 +3935,9 @@ export function createApiRouter(): express.Router {
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
+        if (!(await checkDistributedRateLimit(`asst-payout:${auth.userAccountId}`, 30, 15 * 60_000))) {
+          return res.status(429).json({ error: 'Too many payout requests. Please wait and retry.' });
+        }
         const requestId = String(req.params.id || '').trim();
         if (!isValidUuid(requestId)) {
           return res.status(400).json({ error: 'Invalid assistance request ID.' });
@@ -3911,6 +4154,9 @@ export function createApiRouter(): express.Router {
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
+        if (!(await checkDistributedRateLimit(`treasury-txn:${auth.userAccountId}`, 40, 15 * 60_000))) {
+          return res.status(429).json({ error: 'Too many treasury requests. Please wait and retry.' });
+        }
         const body = req.body || {};
         const txnType = body.transactionType === 'inflow' ? 'inflow' : 'expense';
         const currencyCode = isValidCurrency(body.currencyCode) ? body.currencyCode : 'INR';
@@ -4194,6 +4440,9 @@ export function createApiRouter(): express.Router {
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
+        if (!(await checkDistributedRateLimit(`uae-settle:${auth.userAccountId}`, 20, 15 * 60_000))) {
+          return res.status(429).json({ error: 'Too many settlement requests. Please wait and retry.' });
+        }
         const body = req.body || {};
         const month = String(body.month || '');
         if (!/^\d{4}-\d{2}$/.test(month)) {

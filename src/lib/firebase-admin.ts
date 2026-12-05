@@ -7,9 +7,11 @@ const projectId =
   process.env.VITE_FIREBASE_PROJECT_ID ||
   firebaseConfig.projectId;
 
+export const FIREBASE_PROJECT_ID = projectId;
+
 if (!getApps().length) {
   initializeApp({
-    projectId,
+    projectId: FIREBASE_PROJECT_ID,
   });
 }
 

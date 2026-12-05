@@ -2,10 +2,16 @@ import type { NextFunction, Request, Response } from 'express';
 import { eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { memberRoles, members, roles, userAccounts } from '../db/schema.ts';
-import { adminAuth } from '../lib/firebase-admin.ts';
+import { adminAuth, FIREBASE_PROJECT_ID } from '../lib/firebase-admin.ts';
 import { recordAudit } from './audit.ts';
 import { verifySessionToken } from './crypto.ts';
-import { ensureReferenceData, INITIAL_OWNER_EMAIL } from './seed.ts';
+import {
+  DEFAULT_ADMIN_USERNAME,
+  ensureReferenceData,
+  getConfiguredAdminUsername,
+  getInitialOwnerEmail,
+  INITIAL_OWNER_EMAIL,
+} from './seed.ts';
 
 export type RoleCode = 'admin' | 'committee_member' | 'treasurer' | 'member' | 'auditor';
 
@@ -37,8 +43,68 @@ async function loadRolesForMember(memberId: string | null): Promise<RoleCode[]> 
   return rows.map((r) => r.code as RoleCode);
 }
 
-async function provisionInitialOwner(uid: string, email: string, displayName?: string): Promise<string> {
+const REVOCATION_LOOKUP_UNAVAILABLE_CODES = new Set([
+  'auth/internal-error',
+  'auth/insufficient-permission',
+  'app/invalid-credential',
+  'app/network-error',
+  'app/internal-error',
+]);
+
+let warnedRevocationFallback = false;
+
+export async function verifyFirebaseBearerToken(token: string) {
+  let decoded;
+  try {
+    decoded = await adminAuth.verifyIdToken(token, true);
+  } catch (err: any) {
+    const code = typeof err?.code === 'string' ? err.code : '';
+    if (REVOCATION_LOOKUP_UNAVAILABLE_CODES.has(code)) {
+      if (!warnedRevocationFallback) {
+        warnedRevocationFallback = true;
+        console.warn(
+          `[auth] Firebase Identity Toolkit revocation lookup unavailable (${code}); falling back to cryptographic ID token verification.`
+        );
+      }
+      decoded = await adminAuth.verifyIdToken(token, false);
+    } else {
+      throw err;
+    }
+  }
+  if (FIREBASE_PROJECT_ID) {
+    const expectedIss = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
+    if (decoded.aud !== FIREBASE_PROJECT_ID || decoded.iss !== expectedIss) {
+      throw new Error('Firebase project/audience mismatch');
+    }
+  }
+  return decoded;
+}
+
+export async function provisionInitialOwner(
+  uid: string,
+  email: string,
+  displayName?: string
+): Promise<string> {
+  const adminUsername = (
+    typeof getConfiguredAdminUsername === 'function'
+      ? getConfiguredAdminUsername()
+      : DEFAULT_ADMIN_USERNAME
+  )
+    .trim()
+    .toLowerCase();
+
+  if (!adminUsername) {
+    throw Object.assign(
+      new Error('Initial administrator username is not configured.'),
+      { statusCode: 403 }
+    );
+  }
+
+  const normalizedEmail = email.trim().toLowerCase();
+
   return await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(914202)`);
+
     const existingByUid = await tx
       .select()
       .from(userAccounts)
@@ -48,44 +114,73 @@ async function provisionInitialOwner(uid: string, email: string, displayName?: s
       return existingByUid[0].id;
     }
 
+    // One-time lock: if ANY administrator role assignment already exists, block re-provisioning.
+    const existingAdminRole = await tx
+      .select({ memberId: memberRoles.memberId })
+      .from(memberRoles)
+      .innerJoin(roles, eq(memberRoles.roleId, roles.id))
+      .where(eq(roles.code, 'admin'))
+      .limit(1);
+    if (existingAdminRole.length > 0) {
+      throw Object.assign(
+        new Error('Initial administrator has already been provisioned.'),
+        { statusCode: 403 }
+      );
+    }
+
+    const [existingAccountByUsername] = await tx
+      .select()
+      .from(userAccounts)
+      .where(sql`LOWER(${userAccounts.username}) = ${adminUsername}`)
+      .limit(1);
+    if (existingAccountByUsername) {
+      throw Object.assign(
+        new Error('Initial administrator account already exists.'),
+        { statusCode: 403 }
+      );
+    }
+
     const [createdMember] = await tx
       .insert(members)
       .values({
         memberNumber: 'M-0001',
         fullNameEn: displayName || 'Village Fund Administrator',
         fullNameTa: 'கிராம நல நிதி நிர்வாகி',
-        email: email.toLowerCase(),
+        email: normalizedEmail,
         contributionFrequency: 'monthly',
         expectedContributionAmount: '500.00',
         expectedContributionCurrency: 'INR',
         status: 'active',
       })
-      .onConflictDoUpdate({
-        target: members.memberNumber,
-        set: { email: email.toLowerCase(), updatedAt: new Date() },
-      })
+      .onConflictDoNothing({ target: members.memberNumber })
       .returning();
+
+    if (!createdMember) {
+      throw Object.assign(
+        new Error('Initial administrator member record already exists.'),
+        { statusCode: 403 }
+      );
+    }
 
     const [createdAccount] = await tx
       .insert(userAccounts)
       .values({
         memberId: createdMember.id,
         authUserId: uid,
-        username: 'admin',
-        recoveryEmail: email.toLowerCase(),
+        username: adminUsername,
+        recoveryEmail: normalizedEmail,
         status: 'active',
         lastLoginAt: new Date(),
       })
-      .onConflictDoUpdate({
-        target: userAccounts.username,
-        set: {
-          authUserId: uid,
-          memberId: createdMember.id,
-          recoveryEmail: email.toLowerCase(),
-          lastLoginAt: new Date(),
-        },
-      })
+      .onConflictDoNothing({ target: userAccounts.username })
       .returning();
+
+    if (!createdAccount) {
+      throw Object.assign(
+        new Error('Initial administrator account conflict detected.'),
+        { statusCode: 403 }
+      );
+    }
 
     const bootstrapRoleCodes: RoleCode[] = ['admin', 'member'];
     const roleRows = await tx.select().from(roles);
@@ -109,7 +204,11 @@ async function provisionInitialOwner(uid: string, email: string, displayName?: s
       entityType: 'user_account',
       entityId: createdAccount.id,
       action: 'owner_bootstrap_provisioned',
-      newValues: { username: 'admin', memberNumber: 'M-0001', roles: bootstrapRoleCodes },
+      newValues: {
+        username: adminUsername,
+        memberNumber: 'M-0001',
+        roles: bootstrapRoleCodes,
+      },
     });
 
     return createdAccount.id;
@@ -164,10 +263,10 @@ export async function resolveAuthFromToken(token: string): Promise<AuthContext |
     };
   }
 
-  // 2. Verify Firebase ID Token (Google Sign-In)
+  // 2. Verify Firebase ID Token (Google Sign-In) with revocation and project aud/iss checks
   let decoded;
   try {
-    decoded = await adminAuth.verifyIdToken(token);
+    decoded = await verifyFirebaseBearerToken(token);
   } catch {
     return { error: 'Unauthorized: Invalid authentication token.', status: 401 };
   }
@@ -178,8 +277,14 @@ export async function resolveAuthFromToken(token: string): Promise<AuthContext |
     .where(eq(userAccounts.authUserId, decoded.uid))
     .limit(1);
 
+  const ownerEmail = (
+    typeof getInitialOwnerEmail === 'function' ? getInitialOwnerEmail() : INITIAL_OWNER_EMAIL
+  )
+    .trim()
+    .toLowerCase();
+
   if (!account && canLinkVerifiedFirebaseEmail(decoded)) {
-    const normalizedEmail = decoded.email!.toLowerCase();
+    const normalizedEmail = decoded.email!.trim().toLowerCase();
     const [matchedByRecovery] = await db
       .select()
       .from(userAccounts)
@@ -209,14 +314,21 @@ export async function resolveAuthFromToken(token: string): Promise<AuthContext |
         action: 'sso_account_linked',
         newValues: { linkedByVerifiedEmail: true },
       });
-    } else if (INITIAL_OWNER_EMAIL && normalizedEmail === INITIAL_OWNER_EMAIL.toLowerCase()) {
-      const newId = await provisionInitialOwner(decoded.uid, normalizedEmail, decoded.name);
-      const [ownerAccount] = await db
-        .select()
-        .from(userAccounts)
-        .where(eq(userAccounts.id, newId))
-        .limit(1);
-      account = ownerAccount;
+    } else if (ownerEmail && normalizedEmail === ownerEmail) {
+      try {
+        const newId = await provisionInitialOwner(decoded.uid, normalizedEmail, decoded.name);
+        const [ownerAccount] = await db
+          .select()
+          .from(userAccounts)
+          .where(eq(userAccounts.id, newId))
+          .limit(1);
+        account = ownerAccount;
+      } catch (err: any) {
+        return {
+          error: err?.message || 'Initial administrator provisioning blocked.',
+          status: err?.statusCode || 403,
+        };
+      }
     }
   }
 

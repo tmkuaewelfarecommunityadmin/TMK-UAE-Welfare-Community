@@ -1,8 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
+import crypto from 'crypto';
 import {
   checkRateLimit,
   generateRandomToken,
+  getSessionSecret,
   hashPassword,
+  SESSION_ALG,
+  SESSION_AUDIENCE,
+  SESSION_ISSUER,
   sha256Hex,
   signSessionToken,
   verifyPassword,
@@ -28,27 +33,72 @@ describe('crypto utilities', () => {
     expect(generateRandomToken()).toMatch(/^[A-F0-9]{24}$/);
   });
 
-  it('signs and verifies session tokens and rejects tampered or expired tokens', () => {
-    const token = signSessionToken('user-123', 'admin', 3600);
+  it('signs and verifies session tokens with explicit alg/iss/aud/jti and rejects tampered or mismatched claims', () => {
+    const token = signSessionToken('user-123', 'vault_owner', 3600);
     const payload = verifySessionToken(token);
     expect(payload).not.toBeNull();
+    expect(payload?.alg).toBe(SESSION_ALG);
+    expect(payload?.iss).toBe(SESSION_ISSUER);
+    expect(payload?.aud).toBe(SESSION_AUDIENCE);
+    expect(payload?.jti).toBeTruthy();
     expect(payload?.userId).toBe('user-123');
-    expect(payload?.username).toBe('admin');
+    expect(payload?.username).toBe('vault_owner');
 
     // Tamper with payload segment
     const parts = token.split('.');
     const tamperedPayload = Buffer.from(
-      JSON.stringify({ userId: 'attacker', username: 'admin', exp: payload!.exp }),
+      JSON.stringify({ userId: 'attacker', username: 'vault_owner', exp: payload!.exp }),
       'utf8'
     ).toString('base64url');
     expect(verifySessionToken(`${parts[0]}.${tamperedPayload}.${parts[2]}`)).toBeNull();
     expect(verifySessionToken('invalid.token')).toBeNull();
 
+    // Valid signature on forbidden alg/iss/aud must still be rejected
+    const badClaims = Buffer.from(
+      JSON.stringify({
+        alg: 'none',
+        iss: SESSION_ISSUER,
+        aud: SESSION_AUDIENCE,
+        jti: 'jti-1',
+        userId: 'user-123',
+        username: 'vault_owner',
+        ver: 1,
+        iat: payload!.iat,
+        exp: payload!.exp,
+      }),
+      'utf8'
+    ).toString('base64url');
+    const validSigForBadClaims = crypto
+      .createHmac('sha256', getSessionSecret())
+      .update(badClaims)
+      .digest('base64url');
+    expect(verifySessionToken(`vwcf.${badClaims}.${validSigForBadClaims}`)).toBeNull();
+
+    const wrongAud = Buffer.from(
+      JSON.stringify({
+        alg: SESSION_ALG,
+        iss: 'wrong-issuer',
+        aud: 'wrong-audience',
+        jti: 'jti-2',
+        userId: 'user-123',
+        username: 'vault_owner',
+        ver: 1,
+        iat: payload!.iat,
+        exp: payload!.exp,
+      }),
+      'utf8'
+    ).toString('base64url');
+    const validSigForWrongAud = crypto
+      .createHmac('sha256', getSessionSecret())
+      .update(wrongAud)
+      .digest('base64url');
+    expect(verifySessionToken(`vwcf.${wrongAud}.${validSigForWrongAud}`)).toBeNull();
+
     // Expired token
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date('2026-12-01T00:00:00Z'));
-      const shortToken = signSessionToken('user-123', 'admin', 10);
+      const shortToken = signSessionToken('user-123', 'vault_owner', 10);
       expect(verifySessionToken(shortToken)?.userId).toBe('user-123');
       vi.advanceTimersByTime(15_000);
       expect(verifySessionToken(shortToken)).toBeNull();

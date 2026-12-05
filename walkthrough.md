@@ -150,3 +150,19 @@ Added middleware in `server.ts` disabling `x-powered-by`, setting `X-Content-Typ
 
 #### Conclusion
 **Fix Verified** - Verified in headless Chrome Playwright E2E (`403` on cross-origin write and presence of hardened response headers).
+
+---
+
+## Second-Round Production Configuration & Bootstrap Guide
+
+1. **Mandatory Secrets & Environment Variables (`dev`, `stage`, `prod`):**
+   - `APP_ENV` (`dev`, `stage`, `prod`): Enforces fail-closed `SESSION_SECRET` (`>= 32` chars) and HTTPS-only outbound webhooks.
+   - `REQUIRE_SESSION_SECRET=true`: Explicit startup check failing closed when `SESSION_SECRET` is missing or shorter than 32 characters.
+   - `SEED_ADMIN_USERNAME`: Must be explicitly configured; predictable values (`admin`, `root`, `administrator`, `superuser`) are rejected in `stage`/`prod` and omitted if unset.
+   - `SEED_ADMIN_EMAIL`: Verified owner Google email used for one-time owner provisioning (`['admin', 'member']` least-privilege initial roles).
+   - `SEED_ADMIN_PASSWORD` **or** `BOOTSTRAP_SETUP_TOKEN` (`>= 24` chars): If `SEED_ADMIN_PASSWORD` is omitted for UI claiming, `POST /api/auth/setup-admin` requires either a matching `x-bootstrap-token` header or verified owner Firebase ID token.
+   - `PASSWORD_RESET_WEBHOOK_URL` & `PASSWORD_RESET_WEBHOOK_SECRET` (`>= 16` chars): Outbound recovery requests require HTTPS in deployed environments, resolve-time public IP validation, and HMAC-SHA256 request signing (`X-VWCF-Timestamp`, `X-VWCF-Nonce`, `X-VWCF-Signature`). If delivery fails, the reset token hash is cleared immediately.
+2. **Lockfile & CI Gate:**
+   - Reproducible builds use `npm ci --no-audit --no-fund` with `package-lock.json` (`bun.lock` removed).
+   - `npm audit --omit=dev --audit-level=high` runs as a blocking CI step prior to test execution and Cloud Run deployment.
+

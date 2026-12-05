@@ -3,13 +3,16 @@ import { AuthDriver } from '../drivers/AuthDriver';
 import { DashboardDriver } from '../drivers/DashboardDriver';
 import { GovernanceDriver } from '../drivers/GovernanceDriver';
 
-const ADMIN_USER = process.env.E2E_ADMIN_USERNAME || 'admin';
-const ADMIN_PASS = process.env.E2E_ADMIN_PASSWORD || 'admin@54321';
+const ADMIN_USER = process.env.E2E_ADMIN_USERNAME || '';
+const ADMIN_PASS = process.env.E2E_ADMIN_PASSWORD || '';
 
 test.describe('Dashboard KPIs & Support Requests Doughnut Chart Spec', () => {
   test('renders Amount in Hand, Amount Released, Support Requests Doughnut Chart, and period filters cleanly', async ({
     page,
   }) => {
+    expect(ADMIN_USER).toBeTruthy();
+    expect(ADMIN_PASS).toBeTruthy();
+
     const errors: string[] = [];
     page.on('pageerror', (err) => errors.push(err.message));
 

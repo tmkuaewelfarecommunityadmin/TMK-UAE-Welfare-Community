@@ -1,33 +1,87 @@
 import { expect, test } from '@playwright/test';
+import { AuthDriver } from '../drivers/AuthDriver';
+import { GovernanceDriver } from '../drivers/GovernanceDriver';
 
-const ADMIN_USER = process.env.E2E_ADMIN_USERNAME || 'admin';
-const ADMIN_PASS = process.env.E2E_ADMIN_PASSWORD || 'admin@54321';
+const ADMIN_USER = process.env.E2E_ADMIN_USERNAME || '';
+const ADMIN_PASS = process.env.E2E_ADMIN_PASSWORD || '';
+const MEMBER_USER = process.env.E2E_MEMBER_USERNAME || '';
+const MEMBER_PASS = process.env.E2E_MEMBER_PASSWORD || '';
+const COMMITTEE_USER = process.env.E2E_COMMITTEE_USERNAME || '';
+const COMMITTEE_PASS = process.env.E2E_COMMITTEE_PASSWORD || '';
+const AUDITOR_USER = process.env.E2E_AUDITOR_USERNAME || '';
+const AUDITOR_PASS = process.env.E2E_AUDITOR_PASSWORD || '';
+const OTHER_MEMBER_ID = process.env.E2E_OTHER_MEMBER_ID || '';
+const OTHER_DUE_ID = process.env.E2E_OTHER_DUE_ID || '';
+const OTHER_ATT_ID = process.env.E2E_OTHER_ATT_ID || '';
 
-test.describe('Security, RBAC, File Validation & Audit Trail API Spec', () => {
-  test('enforces auth, rate limits, SSO gate, role/IDOR barriers, upload magic-bytes, and append-only audit logs', async ({
+test.describe('Security, RBAC, IDOR, Rate Limit, File Validation & Header Spec', () => {
+  test('enforces auth, trusted-proxy rate limits, bootstrap gates, horizontal/vertical RBAC, upload checks, CSRF, XSS, and audit immutability', async ({
     page,
   }) => {
+    expect(ADMIN_USER).toBeTruthy();
+    expect(ADMIN_PASS).toBeTruthy();
+    expect(MEMBER_USER).toBeTruthy();
+    expect(COMMITTEE_USER).toBeTruthy();
+    expect(AUDITOR_USER).toBeTruthy();
+
     const baseUrl = test.info().project.use.baseURL || 'http://localhost:3000';
     await page.goto(baseUrl);
 
     const results = await page.evaluate(
-      async ({ user, pass }) => {
+      async ({
+        adminUser,
+        adminPass,
+        memberUser,
+        memberPass,
+        committeeUser,
+        committeePass,
+        auditorUser,
+        auditorPass,
+        otherMemberId,
+        otherDueId,
+        otherAttId,
+      }) => {
         const fakeUuid = '00000000-0000-4000-8000-000000000099';
 
-        // 1. Unauthenticated access barriers (RBAC-001)
+        // 1. Unauthenticated access barriers
         const unauthChecks = await Promise.all([
           fetch('/api/members').then((r) => r.status),
           fetch('/api/treasury/overview').then((r) => r.status),
           fetch('/api/audit').then((r) => r.status),
           fetch(`/api/attachments/${fakeUuid}`).then((r) => r.status),
+          fetch('/api/assistance-reasons').then((r) => r.status),
         ]);
 
-        // 2. Tampered bearer token rejected (AUTH-002)
-        const tamperedRes = await fetch('/api/auth/me', {
-          headers: { Authorization: 'Bearer vwcf.dGFtcGVyZWQ.badsignature' },
+        // 2. Tampered and alg=none tokens rejected
+        const algNonePayload = btoa(
+          JSON.stringify({
+            alg: 'none',
+            iss: 'vwcf-api',
+            aud: 'vwcf-web',
+            userId: 'forged',
+            username: 'admin',
+            ver: 1,
+            iat: Math.floor(Date.now() / 1000),
+            exp: Math.floor(Date.now() / 1000) + 3600,
+          })
+        );
+        const tamperedStatuses = await Promise.all([
+          fetch('/api/auth/me', {
+            headers: { Authorization: 'Bearer vwcf.dGFtcGVyZWQ.badsignature' },
+          }).then((r) => r.status),
+          fetch('/api/auth/me', {
+            headers: { Authorization: `Bearer vwcf.${algNonePayload}.` },
+          }).then((r) => r.status),
+        ]);
+
+        // 3. Unauthorized bootstrap setup blocked (401, 403, or 409)
+        const unauthBootstrapRes = await fetch('/api/auth/setup-admin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ newPassword: 'AttackerPassword!123' }),
         });
 
-        // 3. Forgot-password non-enumeration & rate limit (AUTH-003 / SEC-004)
+        // 4. Forgot-password non-enumeration + spoofed X-Forwarded-For cannot bypass rate limit
         const uniqueIdentifier = `nonexistent-${Date.now()}-${Math.random().toString(16).slice(2)}@example.invalid`;
         const forgotStatuses: number[] = [];
         let forgotBodyA = '';
@@ -35,7 +89,10 @@ test.describe('Security, RBAC, File Validation & Audit Trail API Spec', () => {
         for (let i = 0; i < 4; i++) {
           const r = await fetch('/api/auth/forgot-password', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Forwarded-For': `198.51.100.${i + 1}`,
+            },
             body: JSON.stringify({ identifier: uniqueIdentifier }),
           });
           forgotStatuses.push(r.status);
@@ -44,12 +101,14 @@ test.describe('Security, RBAC, File Validation & Audit Trail API Spec', () => {
         const existingForgot = await fetch('/api/auth/forgot-password', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ identifier: `${user}-unknown-check` }),
+          body: JSON.stringify({ identifier: `${adminUser}-unknown-check` }),
         });
         forgotBodyB = (await existingForgot.json()).message;
 
-        // 4. Spoofed PNG attachment + invalid currency + excessive INR rejected on /api/public/assistance (FILE-002 / SEC-008)
+        // 5. Upload extension/MIME/signature, invalid currency, and over-limit checks
+        const validPngBase64 = btoa(String.fromCharCode(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00));
         const spoofedBase64 = btoa('<script>alert("xss")</script>');
+
         const spoofUploadRes = await fetch('/api/public/assistance', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -63,6 +122,23 @@ test.describe('Security, RBAC, File Validation & Audit Trail API Spec', () => {
               fileName: 'evil.png',
               mimeType: 'image/png',
               fileDataBase64: spoofedBase64,
+            },
+          }),
+        });
+
+        const polyglotExtRes = await fetch('/api/public/assistance', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            publicRequesterName: 'Security Test',
+            beneficiaryNameEn: 'Beneficiary Test',
+            requestedAmount: 1000,
+            currencyCode: 'INR',
+            reason: 'Medical check',
+            attachment: {
+              fileName: 'polyglot.html',
+              mimeType: 'image/png',
+              fileDataBase64: validPngBase64,
             },
           }),
         });
@@ -91,36 +167,56 @@ test.describe('Security, RBAC, File Validation & Audit Trail API Spec', () => {
           }),
         });
 
-        // 5. Authenticate via password login + verify X-Request-Id header
-        const loginRes = await fetch('/api/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: user, password: pass, roles: ['superadmin_forged'] }),
-        });
-        const requestIdHeader = loginRes.headers.get('x-request-id');
-        const loginJson = await loginRes.json();
-        const token = loginJson.token as string;
+        // 6. Login helper
+        async function loginAs(username: string, password: string) {
+          const res = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username, password, roles: ['superadmin_forged'] }),
+          });
+          return {
+            status: res.status,
+            requestId: res.headers.get('x-request-id'),
+            body: await res.json(),
+          };
+        }
 
-        // 6. Password-authenticated user blocked from ALL privileged endpoints (RBAC-002)
+        const adminLogin = await loginAs(adminUser, adminPass);
+        const memberLogin = await loginAs(memberUser, memberPass);
+        const committeeLogin = await loginAs(committeeUser, committeePass);
+        const auditorLogin = await loginAs(auditorUser, auditorPass);
+
+        const adminToken = adminLogin.body.token as string;
+        const memberToken = memberLogin.body.token as string;
+        const committeeToken = committeeLogin.body.token as string;
+        const auditorToken = auditorLogin.body.token as string;
+
+        // 7. Least-privilege Admin (without committee_member) blocked on /vote; password SSO blocked on privileged mutations
+        const adminVoteRes = await fetch(`/api/assistance/${fakeUuid}/vote`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+          body: JSON.stringify({ decision: 'approved' }),
+        });
+
         const ssoBlockedChecks = await Promise.all([
           fetch('/api/members', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
             body: JSON.stringify({ fullNameEn: 'Should Block' }),
           }),
           fetch(`/api/members/${fakeUuid}/roles`, {
             method: 'PUT',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
             body: JSON.stringify({ roles: ['admin'] }),
           }),
           fetch('/api/contributions/dues/generate', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
             body: JSON.stringify({ month: '2026-12' }),
           }),
           fetch('/api/treasury/transactions', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
             body: JSON.stringify({
               transactionType: 'inflow',
               amount: 100,
@@ -130,88 +226,161 @@ test.describe('Security, RBAC, File Validation & Audit Trail API Spec', () => {
           }),
           fetch('/api/treasury/settlements/confirm', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
             body: JSON.stringify({ month: '2026-12', exchangeRateInrPerAed: 22.5, bankReference: 'REF' }),
-          }),
-          fetch(`/api/assistance/${fakeUuid}/vote`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify({ decision: 'approved' }),
           }),
           fetch(`/api/assistance/${fakeUuid}/payout`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
             body: JSON.stringify({ payoutAmount: 100, currencyCode: 'INR', payoutReference: 'REF' }),
+          }),
+          // Password-authenticated committee_member reaches SSO gate on /vote -> SSO_REQUIRED
+          fetch(`/api/assistance/${fakeUuid}/vote`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${committeeToken}` },
+            body: JSON.stringify({ decision: 'approved' }),
           }),
         ]);
         const ssoBlockedStatuses = await Promise.all(
           ssoBlockedChecks.map(async (r) => ({ status: r.status, code: (await r.json()).code }))
         );
 
-        // 7. Audit endpoint & export create auditable records; DELETE/PATCH on audit return 404 (AUDIT-003 / AUDIT-004)
+        // 8. Member horizontal & vertical escalation barriers (IDOR checks)
+        const memberForbiddenChecks = await Promise.all([
+          fetch('/api/members', { headers: { Authorization: `Bearer ${memberToken}` } }).then((r) => r.status),
+          fetch('/api/treasury/overview', { headers: { Authorization: `Bearer ${memberToken}` } }).then((r) => r.status),
+          fetch('/api/audit', { headers: { Authorization: `Bearer ${memberToken}` } }).then((r) => r.status),
+          fetch('/api/assistance-reasons', { headers: { Authorization: `Bearer ${memberToken}` } }).then((r) => r.status),
+          fetch('/api/admin/streets', { headers: { Authorization: `Bearer ${memberToken}` } }).then((r) => r.status),
+          fetch(`/api/contributions/dues?memberId=${otherMemberId}`, {
+            headers: { Authorization: `Bearer ${memberToken}` },
+          }).then((r) => r.status),
+          fetch(`/api/contributions/payments?memberId=${otherMemberId}`, {
+            headers: { Authorization: `Bearer ${memberToken}` },
+          }).then((r) => r.status),
+          fetch(`/api/attachments/${otherAttId}`, {
+            headers: { Authorization: `Bearer ${memberToken}` },
+          }).then((r) => r.status),
+          // Random nonexistent UUID must also return 403 for unprivileged members (no existence oracle)
+          fetch(`/api/attachments/${fakeUuid}`, {
+            headers: { Authorization: `Bearer ${memberToken}` },
+          }).then((r) => r.status),
+          // Cross-member due reference blocked
+          fetch('/api/contributions/payments', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({
+              contributionDueId: otherDueId,
+              amount: 500,
+              currencyCode: 'INR',
+              paymentDate: '2026-12-01',
+              paymentMethod: 'upi',
+              transactionReference: `IDOR-CHECK-${Date.now()}`,
+            }),
+          }).then((r) => r.status),
+        ]);
+
+        // 9. Auditor read-only verification
+        const auditorChecks = await Promise.all([
+          fetch('/api/audit?limit=1', { headers: { Authorization: `Bearer ${auditorToken}` } }).then((r) => r.status),
+          fetch('/api/members', { headers: { Authorization: `Bearer ${auditorToken}` } }).then((r) => r.status),
+          fetch('/api/treasury/overview', { headers: { Authorization: `Bearer ${auditorToken}` } }).then((r) => r.status),
+          fetch('/api/members', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${auditorToken}` },
+            body: JSON.stringify({ fullNameEn: 'Should Block' }),
+          }).then((r) => r.status),
+          fetch(`/api/assistance/${fakeUuid}/payout`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${auditorToken}` },
+            body: JSON.stringify({ payoutAmount: 10, currencyCode: 'INR', payoutReference: 'X' }),
+          }).then((r) => r.status),
+        ]);
+
+        // 10. Audit log immutability & logging + error message safety check (no SQL/stack trace)
         const auditViewRes = await fetch('/api/audit?limit=5', {
-          headers: { Authorization: `Bearer ${token}` },
+          headers: { Authorization: `Bearer ${adminToken}` },
         });
         const auditExportRes = await fetch('/api/audit/export', {
-          headers: { Authorization: `Bearer ${token}` },
+          headers: { Authorization: `Bearer ${adminToken}` },
         });
         const auditCsv = await auditExportRes.text();
         const auditDeleteStatus = (
           await fetch(`/api/audit/${fakeUuid}`, {
             method: 'DELETE',
-            headers: { Authorization: `Bearer ${token}` },
+            headers: { Authorization: `Bearer ${adminToken}` },
           })
         ).status;
         const auditPatchStatus = (
           await fetch(`/api/audit/${fakeUuid}`, {
             method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
             body: JSON.stringify({ reason: 'tamper' }),
           })
         ).status;
 
-        // Fetch audit logs again to confirm view & export events were recorded
         const auditVerifyRes = await fetch('/api/audit?limit=10', {
-          headers: { Authorization: `Bearer ${token}` },
+          headers: { Authorization: `Bearer ${adminToken}` },
         });
         const auditVerifyJson = await auditVerifyRes.json();
 
-        // 8. Attachment not found returns 404 for valid nonexistent UUID (FILE-001)
-        const missingAttStatus = (
+        const missingAttAdminStatus = (
           await fetch(`/api/attachments/${fakeUuid}`, {
-            headers: { Authorization: `Bearer ${token}` },
+            headers: { Authorization: `Bearer ${adminToken}` },
           })
         ).status;
 
+        const invalidJsonErrText = await spoofUploadRes.text();
+
         return {
           unauthChecks,
-          tamperedStatus: tamperedRes.status,
+          tamperedStatuses,
+          unauthBootstrapStatus: unauthBootstrapRes.status,
           forgotStatuses,
           forgotMessagesMatch: forgotBodyA === forgotBodyB,
           spoofUploadStatus: spoofUploadRes.status,
+          polyglotExtStatus: polyglotExtRes.status,
           aedPublicStatus: aedPublicRes.status,
           overLimitPublicStatus: overLimitPublicRes.status,
-          loginStatus: loginRes.status,
-          loginRoles: loginJson.user?.roles || [],
-          requestIdHeader,
+          loginStatus: adminLogin.status,
+          loginRoles: adminLogin.body.user?.roles || [],
+          requestIdHeader: adminLogin.requestId,
+          adminVoteStatus: adminVoteRes.status,
           ssoBlockedStatuses,
+          memberForbiddenChecks,
+          auditorChecks,
           auditViewStatus: auditViewRes.status,
           auditExportStatus: auditExportRes.status,
           auditCsvFirstLine: auditCsv.split('\n')[0] || '',
           auditDeleteStatus,
           auditPatchStatus,
           recentAuditActions: (auditVerifyJson.logs || []).map((l: any) => l.action),
-          missingAttStatus,
+          missingAttAdminStatus,
+          invalidJsonErrText,
         };
       },
-      { user: ADMIN_USER, pass: ADMIN_PASS }
+      {
+        adminUser: ADMIN_USER,
+        adminPass: ADMIN_PASS,
+        memberUser: MEMBER_USER,
+        memberPass: MEMBER_PASS,
+        committeeUser: COMMITTEE_USER,
+        committeePass: COMMITTEE_PASS,
+        auditorUser: AUDITOR_USER,
+        auditorPass: AUDITOR_PASS,
+        otherMemberId: OTHER_MEMBER_ID,
+        otherDueId: OTHER_DUE_ID,
+        otherAttId: OTHER_ATT_ID,
+      }
     );
 
-    expect(results.unauthChecks).toEqual([401, 401, 401, 401]);
-    expect(results.tamperedStatus).toBe(401);
+    expect(results.unauthChecks).toEqual([401, 401, 401, 401, 401]);
+    expect(results.tamperedStatuses).toEqual([401, 401]);
+    expect([401, 403, 409]).toContain(results.unauthBootstrapStatus);
     expect(results.forgotStatuses).toEqual([200, 200, 200, 429]);
     expect(results.forgotMessagesMatch).toBe(true);
     expect(results.spoofUploadStatus).toBe(400);
+    expect(results.polyglotExtStatus).toBe(400);
     expect(results.aedPublicStatus).toBe(400);
     expect(results.overLimitPublicStatus).toBe(400);
     expect(results.loginStatus).toBe(200);
@@ -219,9 +388,12 @@ test.describe('Security, RBAC, File Validation & Audit Trail API Spec', () => {
     expect(results.requestIdHeader).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
     );
+    expect(results.adminVoteStatus).toBe(403);
     for (const check of results.ssoBlockedStatuses) {
       expect(check).toEqual({ status: 403, code: 'SSO_REQUIRED' });
     }
+    expect(results.memberForbiddenChecks).toEqual([403, 403, 403, 403, 403, 403, 403, 403, 403, 403]);
+    expect(results.auditorChecks).toEqual([200, 200, 200, 403, 403]);
     expect(results.auditViewStatus).toBe(200);
     expect(results.auditExportStatus).toBe(200);
     expect(results.auditCsvFirstLine).toContain('Timestamp (UTC)');
@@ -229,6 +401,49 @@ test.describe('Security, RBAC, File Validation & Audit Trail API Spec', () => {
     expect(results.auditPatchStatus).toBe(404);
     expect(results.recentAuditActions).toContain('audit_report_exported');
     expect(results.recentAuditActions).toContain('audit_logs_viewed');
-    expect(results.missingAttStatus).toBe(404);
+    expect(results.missingAttAdminStatus).toBe(404);
+    expect(results.invalidJsonErrText).not.toMatch(/SELECT |FROM |node_modules|\.ts:\d+/i);
+
+    // Cross-site CSRF / CORS guards (Origin mismatch & Sec-Fetch-Site: cross-site)
+    const crossOriginRes = await page.request.post('/api/auth/forgot-password', {
+      headers: { Origin: 'https://evil.example', 'Content-Type': 'application/json' },
+      data: { identifier: 'csrf-origin-check' },
+    });
+    expect(crossOriginRes.status()).toBe(403);
+
+    const secFetchCrossSiteRes = await page.request.post('/api/auth/forgot-password', {
+      headers: { 'Sec-Fetch-Site': 'cross-site', 'Content-Type': 'application/json' },
+      data: { identifier: 'csrf-secfetch-check' },
+    });
+    expect(secFetchCrossSiteRes.status()).toBe(403);
+
+    // Stored XSS inert rendering check in React Assistance view (SEC-010)
+    const xssPayload = '<img src=x onerror="window.__vwcfXssExecuted=1">';
+    const xssCreateStatus = await page.evaluate(async (payload) => {
+      const res = await fetch('/api/public/assistance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          publicRequesterName: 'E2E XSS Safety Check',
+          beneficiaryNameEn: payload,
+          requestedAmount: 150,
+          currencyCode: 'INR',
+          reason: 'Safe plain text rendering verification',
+        }),
+      });
+      return res.status;
+    }, xssPayload);
+    expect(xssCreateStatus).toBe(201);
+
+    // Sign in and open Assistance tab to confirm React escapes stored XSS as text
+    const auth = new AuthDriver(page);
+    const gov = new GovernanceDriver(page);
+    await auth.signInWithUsername(ADMIN_USER, ADMIN_PASS);
+    await auth.expectAuthenticatedDashboard();
+    await gov.openSidebarTab('Assistance');
+    await expect(page.getByText(xssPayload).first()).toBeVisible({ timeout: 10_000 });
+    const xssFlag = await page.evaluate(() => (window as any).__vwcfXssExecuted);
+    expect(xssFlag).toBeUndefined();
+    await auth.signOut();
   });
 });

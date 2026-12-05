@@ -199,6 +199,9 @@ export const translations = {
     resetTokenLabel: 'Reset Token',
     resetPasswordAction: 'Reset Password',
     issueResetToken: 'Issue 30m Reset Token',
+    bootstrapTokenLabel: 'Bootstrap Setup Token',
+    bootstrapTokenPlaceholder: 'Enter 24+ character server bootstrap token',
+    bootstrapTokenRequired: 'Bootstrap setup token is required.',
   },
   ta: {
     appName: 'கிராம நல நிதி',
@@ -398,5 +401,8 @@ export const translations = {
     resetTokenLabel: 'மீட்பு குறியீடு (Reset Token)',
     resetPasswordAction: 'கடவுச்சொல்லை மீட்டமை',
     issueResetToken: '30 நிமிட மீட்பு குறியீடு உருவாக்கு',
+    bootstrapTokenLabel: 'தொடக்க அமைப்பு குறியீடு (Bootstrap Token)',
+    bootstrapTokenPlaceholder: '24+ எழுத்து சேவையக தொடக்க குறியீட்டை உள்ளிடவும்',
+    bootstrapTokenRequired: 'தொடக்க அமைப்பு குறியீடு அவசியம்.',
   },
 } as const;

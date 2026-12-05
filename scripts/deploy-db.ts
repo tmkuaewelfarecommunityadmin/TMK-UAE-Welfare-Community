@@ -6,10 +6,10 @@ import { eq, sql } from 'drizzle-orm';
 import { db, pool } from '../src/db/index.ts';
 import { memberRoles, members, roles, userAccounts } from '../src/db/schema.ts';
 import {
-  DEFAULT_ADMIN_USERNAME,
   ensureReferenceData,
-  INITIAL_OWNER_EMAIL,
-  SYSTEM_ROLES,
+  getConfiguredAdminUsername,
+  getInitialOwnerEmail,
+  isPredictableAdminUsername,
 } from '../src/server/seed.ts';
 
 function runSchemaPush(): void {
@@ -32,30 +32,45 @@ function runSchemaPush(): void {
 }
 
 async function verifyDefaultAdmin(): Promise<void> {
-  const accountCondition = INITIAL_OWNER_EMAIL
-    ? sql`LOWER(${userAccounts.username}) = ${DEFAULT_ADMIN_USERNAME} OR LOWER(${userAccounts.recoveryEmail}) = ${INITIAL_OWNER_EMAIL}`
-    : sql`LOWER(${userAccounts.username}) = ${DEFAULT_ADMIN_USERNAME}`;
+  const adminUsername = getConfiguredAdminUsername();
+  const ownerEmail = getInitialOwnerEmail();
+  const appEnv = (process.env.APP_ENV || '').trim().toLowerCase();
+
+  if (!adminUsername) {
+    throw new Error(
+      'Bootstrap configuration error: SEED_ADMIN_USERNAME must be explicitly configured before running db:deploy.'
+    );
+  }
+  if ((appEnv === 'prod' || appEnv === 'stage') && isPredictableAdminUsername(adminUsername)) {
+    throw new Error(
+      `Bootstrap configuration error: SEED_ADMIN_USERNAME ("${adminUsername}") is disallowed in ${appEnv}.`
+    );
+  }
+
+  const accountCondition = ownerEmail
+    ? sql`LOWER(${userAccounts.username}) = ${adminUsername} OR LOWER(${userAccounts.recoveryEmail}) = ${ownerEmail}`
+    : sql`LOWER(${userAccounts.username}) = ${adminUsername}`;
 
   const [account] = await db.select().from(userAccounts).where(accountCondition).limit(1);
 
   if (!account) {
     throw new Error(
-      `Verification failed: default admin account (${DEFAULT_ADMIN_USERNAME}) was not created.`
+      `Verification failed: configured admin account (${adminUsername}) was not created.`
     );
   }
   if (account.status !== 'active') {
     throw new Error(
-      `Verification failed: default admin account (${account.username}) status is '${account.status}', expected 'active'.`
+      `Verification failed: admin account (${account.username}) status is '${account.status}', expected 'active'.`
     );
   }
   if (!account.passwordHash && !account.recoveryEmail) {
     throw new Error(
-      `Verification failed: default admin account (${account.username}) has neither passwordHash nor recoveryEmail configured. Set SEED_ADMIN_PASSWORD or SEED_ADMIN_EMAIL.`
+      `Verification failed: admin account (${account.username}) has neither passwordHash nor recoveryEmail configured. Set SEED_ADMIN_PASSWORD or SEED_ADMIN_EMAIL.`
     );
   }
   if (!account.memberId) {
     throw new Error(
-      `Verification failed: default admin account (${account.username}) is not linked to a member record.`
+      `Verification failed: admin account (${account.username}) is not linked to a member record.`
     );
   }
 
@@ -78,20 +93,21 @@ async function verifyDefaultAdmin(): Promise<void> {
     .where(eq(memberRoles.memberId, member.id));
 
   const assignedCodes = assignedRows.map((r) => r.code).sort();
-  const missingRoles = SYSTEM_ROLES.map((r) => r.code).filter(
+  const requiredBootstrapRoles = ['admin', 'member'];
+  const missingRoles = requiredBootstrapRoles.filter(
     (code) => !assignedCodes.includes(code)
   );
 
   if (missingRoles.length > 0) {
     throw new Error(
-      `Verification failed: default admin member (${member.memberNumber}) is missing roles: ${missingRoles.join(', ')}`
+      `Verification failed: admin member (${member.memberNumber}) is missing required roles: ${missingRoles.join(', ')}`
     );
   }
 
   console.log('[db:deploy] Default admin verification passed:', {
     env: process.env.APP_ENV || process.env.NODE_ENV || 'development',
     username: account.username,
-    recoveryEmail: account.recoveryEmail,
+    hasRecoveryEmail: Boolean(account.recoveryEmail),
     memberNumber: member.memberNumber,
     status: account.status,
     hasPasswordHash: Boolean(account.passwordHash),

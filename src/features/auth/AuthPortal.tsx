@@ -47,9 +47,9 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const [authError, setAuthError] = useState<string | null>(null);
   const [setupStatus, setSetupStatus] = useState<{
     requiresAdminSetup: boolean;
-    adminUsername: string;
-    hasRecoveryEmail: boolean;
+    requiresBootstrapToken?: boolean;
   } | null>(null);
+  const [setupToken, setSetupToken] = useState('');
   const [setupPassword, setSetupPassword] = useState('');
   const [setupConfirm, setSetupConfirm] = useState('');
   const [setupEmail, setSetupEmail] = useState('');
@@ -149,8 +149,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     let active = true;
     apiFetch<{
       requiresAdminSetup: boolean;
-      adminUsername: string;
-      hasRecoveryEmail: boolean;
+      requiresBootstrapToken?: boolean;
     }>('/api/auth/setup-status', { skipAuth: true })
       .then((res) => {
         if (active) setSetupStatus(res);
@@ -216,6 +215,10 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const handleInitialAdminSetup = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
+    if (setupStatus?.requiresBootstrapToken && setupToken.trim().length < 24) {
+      setAuthError(t.bootstrapTokenRequired);
+      return;
+    }
     if (setupPassword.length < 8) {
       setAuthError(t.passwordMinChars);
       return;
@@ -226,15 +229,24 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     }
     setAuthBusy(true);
     try {
-      const res = await apiFetch<{ token: string }>('/api/auth/setup-admin', {
+      const headers: Record<string, string> = {};
+      if (setupToken.trim()) {
+        headers['x-bootstrap-token'] = setupToken.trim();
+      }
+      const res = await apiFetch<{ token?: string }>('/api/auth/setup-admin', {
         method: 'POST',
         skipAuth: true,
+        headers,
         body: JSON.stringify({
-          password: setupPassword,
+          newPassword: setupPassword,
+          setupToken: setupToken.trim() || undefined,
           recoveryEmail: setupEmail.trim() || undefined,
         }),
       });
-      setMemorySessionToken(res.token);
+      if (res.token) {
+        setMemorySessionToken(res.token);
+      }
+      setSetupToken('');
       setSetupStatus(null);
       await onPasswordLoginSuccess();
     } catch (err: any) {
@@ -670,14 +682,16 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      {t.username}
+                      {t.bootstrapTokenLabel}
                     </label>
                     <input
-                      type="text"
-                      value={setupStatus.adminUsername}
-                      disabled
-                      readOnly
-                      className="mt-1 w-full cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 font-mono text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300"
+                      type="password"
+                      required={Boolean(setupStatus.requiresBootstrapToken)}
+                      autoComplete="off"
+                      value={setupToken}
+                      onChange={(e) => setSetupToken(e.target.value)}
+                      placeholder={t.bootstrapTokenPlaceholder}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                     />
                   </div>
                   <div>

@@ -17,10 +17,22 @@ import { hashPassword } from './crypto.ts';
 let seeded = false;
 let seedingPromise: Promise<void> | null = null;
 
-export const INITIAL_OWNER_EMAIL = (process.env.SEED_ADMIN_EMAIL || '').trim().toLowerCase();
-export const DEFAULT_ADMIN_USERNAME = (process.env.SEED_ADMIN_USERNAME || 'admin')
-  .trim()
-  .toLowerCase();
+const PREDICTABLE_ADMIN_USERNAMES = new Set(['admin', 'root', 'administrator', 'superuser']);
+
+export function getInitialOwnerEmail(): string {
+  return (process.env.SEED_ADMIN_EMAIL || '').trim().toLowerCase();
+}
+
+export function getConfiguredAdminUsername(): string {
+  return (process.env.SEED_ADMIN_USERNAME || '').trim().toLowerCase();
+}
+
+export function isPredictableAdminUsername(username: string): boolean {
+  return PREDICTABLE_ADMIN_USERNAMES.has(username.trim().toLowerCase());
+}
+
+export const INITIAL_OWNER_EMAIL = getInitialOwnerEmail();
+export const DEFAULT_ADMIN_USERNAME = getConfiguredAdminUsername();
 
 function getConfiguredAdminPassword(): string {
   return (process.env.SEED_ADMIN_PASSWORD || '').trim();
@@ -198,18 +210,35 @@ export interface SeedOptions {
 }
 
 async function ensureDefaultAdminUser(options: SeedOptions = {}): Promise<void> {
+  const adminUsername = getConfiguredAdminUsername();
+  const ownerEmail = getInitialOwnerEmail();
   const configuredPassword = getConfiguredAdminPassword();
   const forcePasswordReset =
     options.forceAdminPasswordReset || process.env.SEED_ADMIN_FORCE_PASSWORD_RESET === 'true';
+  const appEnv = (process.env.APP_ENV || '').trim().toLowerCase();
+  const isStrictDeployedEnv =
+    appEnv === 'prod' || appEnv === 'stage' || process.env.NODE_ENV === 'production';
 
-  if (configuredPassword && process.env.NODE_ENV === 'production' && configuredPassword.length < 8) {
+  if (!adminUsername) {
+    // Fail safely when SEED_ADMIN_USERNAME is unconfigured: never silently create a predictable 'admin' account.
+    return;
+  }
+  if (!/^[a-z0-9._-]{3,64}$/.test(adminUsername)) {
+    throw new Error('SEED_ADMIN_USERNAME must be 3-64 characters of [a-z0-9._-].');
+  }
+  if (appEnv === 'prod' && isPredictableAdminUsername(adminUsername)) {
+    throw new Error('SEED_ADMIN_USERNAME must not be a predictable default in production.');
+  }
+  if (configuredPassword && isStrictDeployedEnv && configuredPassword.length < 8) {
     throw new Error('SEED_ADMIN_PASSWORD must be at least 8 characters in production.');
   }
 
   await db.transaction(async (tx) => {
-    const accountCondition = INITIAL_OWNER_EMAIL
-      ? sql`LOWER(${userAccounts.username}) = ${DEFAULT_ADMIN_USERNAME} OR LOWER(${userAccounts.recoveryEmail}) = ${INITIAL_OWNER_EMAIL}`
-      : sql`LOWER(${userAccounts.username}) = ${DEFAULT_ADMIN_USERNAME}`;
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(914200)`);
+
+    const accountCondition = ownerEmail
+      ? sql`LOWER(${userAccounts.username}) = ${adminUsername} OR LOWER(${userAccounts.recoveryEmail}) = ${ownerEmail}`
+      : sql`LOWER(${userAccounts.username}) = ${adminUsername}`;
 
     const [existingAccount] = await tx
       .select()
@@ -217,8 +246,8 @@ async function ensureDefaultAdminUser(options: SeedOptions = {}): Promise<void> 
       .where(accountCondition)
       .limit(1);
 
-    const memberCondition = INITIAL_OWNER_EMAIL
-      ? sql`${members.memberNumber} = 'M-0001' OR LOWER(${members.email}) = ${INITIAL_OWNER_EMAIL}`
+    const memberCondition = ownerEmail
+      ? sql`${members.memberNumber} = 'M-0001' OR LOWER(${members.email}) = ${ownerEmail}`
       : sql`${members.memberNumber} = 'M-0001'`;
 
     let [adminMember] = existingAccount?.memberId
@@ -232,7 +261,7 @@ async function ensureDefaultAdminUser(options: SeedOptions = {}): Promise<void> 
           memberNumber: 'M-0001',
           fullNameEn: 'Village Fund Administrator',
           fullNameTa: 'கிராம நல நிதி நிர்வாகி',
-          email: INITIAL_OWNER_EMAIL || null,
+          email: ownerEmail || null,
           contributionFrequency: 'monthly',
           expectedContributionAmount: '500.00',
           expectedContributionCurrency: 'INR',
@@ -244,10 +273,10 @@ async function ensureDefaultAdminUser(options: SeedOptions = {}): Promise<void> 
       adminMember =
         insertedMember ??
         (await tx.select().from(members).where(eq(members.memberNumber, 'M-0001')).limit(1))[0];
-    } else if (!adminMember.email && INITIAL_OWNER_EMAIL) {
+    } else if (!adminMember.email && ownerEmail) {
       const [updatedMember] = await tx
         .update(members)
-        .set({ email: INITIAL_OWNER_EMAIL, updatedAt: new Date() })
+        .set({ email: ownerEmail, updatedAt: new Date() })
         .where(eq(members.id, adminMember.id))
         .returning();
       adminMember = updatedMember;
@@ -255,14 +284,15 @@ async function ensureDefaultAdminUser(options: SeedOptions = {}): Promise<void> 
 
     let adminAccount = existingAccount;
     const allRoles = await tx.select().from(roles);
+    const bootstrapRoleCodes = ['admin', 'member'];
 
     if (!adminAccount) {
       const [insertedAccount] = await tx
         .insert(userAccounts)
         .values({
           memberId: adminMember.id,
-          username: DEFAULT_ADMIN_USERNAME,
-          recoveryEmail: INITIAL_OWNER_EMAIL || null,
+          username: adminUsername,
+          recoveryEmail: ownerEmail || null,
           passwordHash: configuredPassword ? hashPassword(configuredPassword) : null,
           status: 'active',
         })
@@ -275,7 +305,7 @@ async function ensureDefaultAdminUser(options: SeedOptions = {}): Promise<void> 
           actorUserId: insertedAccount.id,
           actorMemberId: adminMember.id,
           actorUsername: insertedAccount.username,
-          actorRoleCodes: allRoles.map((r) => r.code),
+          actorRoleCodes: bootstrapRoleCodes,
           entityType: 'user_account',
           entityId: insertedAccount.id,
           action: 'default_admin_seeded',
@@ -284,6 +314,7 @@ async function ensureDefaultAdminUser(options: SeedOptions = {}): Promise<void> 
             hasRecoveryEmail: Boolean(insertedAccount.recoveryEmail),
             hasPassword: Boolean(insertedAccount.passwordHash),
             memberNumber: adminMember.memberNumber,
+            roles: bootstrapRoleCodes,
           },
         });
       } else {
@@ -291,7 +322,7 @@ async function ensureDefaultAdminUser(options: SeedOptions = {}): Promise<void> 
           await tx
             .select()
             .from(userAccounts)
-            .where(sql`LOWER(${userAccounts.username}) = ${DEFAULT_ADMIN_USERNAME}`)
+            .where(sql`LOWER(${userAccounts.username}) = ${adminUsername}`)
             .limit(1)
         )[0];
       }
@@ -301,9 +332,12 @@ async function ensureDefaultAdminUser(options: SeedOptions = {}): Promise<void> 
       const patch: Partial<typeof userAccounts.$inferInsert> = {};
       if (configuredPassword && (!adminAccount.passwordHash || forcePasswordReset)) {
         patch.passwordHash = hashPassword(configuredPassword);
+        if (forcePasswordReset) {
+          patch.tokenVersion = (adminAccount.tokenVersion ?? 1) + 1;
+        }
       }
-      if (!adminAccount.recoveryEmail && INITIAL_OWNER_EMAIL) {
-        patch.recoveryEmail = INITIAL_OWNER_EMAIL;
+      if (!adminAccount.recoveryEmail && ownerEmail) {
+        patch.recoveryEmail = ownerEmail;
       }
       if (!adminAccount.memberId) {
         patch.memberId = adminMember.id;
@@ -314,7 +348,9 @@ async function ensureDefaultAdminUser(options: SeedOptions = {}): Promise<void> 
       }
     }
 
+    // Least privilege initial role assignment: admin + member only
     for (const r of allRoles) {
+      if (!bootstrapRoleCodes.includes(r.code)) continue;
       await tx
         .insert(memberRoles)
         .values({

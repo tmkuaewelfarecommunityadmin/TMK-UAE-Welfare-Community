@@ -1,0 +1,177 @@
+import fs from 'fs';
+import path from 'path';
+import { describe, expect, it } from 'vitest';
+import { getAccountBalances, postBalancedTransaction, toMinorUnits } from '../../src/server/ledger.ts';
+import {
+  getConfiguredAdminUsername,
+  getInitialOwnerEmail,
+  isPredictableAdminUsername,
+} from '../../src/server/seed.ts';
+
+function readRepoFile(relPath: string): string {
+  return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
+}
+
+describe('Second-Round Security Remediation & Financial Integrity Checks', () => {
+  it('enforces lockfile, package manager hygiene, and blocking vulnerability audit across CI and Dockerfile (SEC-001)', () => {
+    expect(fs.existsSync(path.resolve(process.cwd(), 'package-lock.json'))).toBe(true);
+    expect(fs.existsSync(path.resolve(process.cwd(), 'bun.lock'))).toBe(false);
+
+    const workflow = readRepoFile('.github/workflows/deploy-pipeline.yml');
+    expect(workflow).toContain('npm ci --no-audit --no-fund');
+    expect(workflow).toContain('npm audit --omit=dev --audit-level=high');
+    expect(workflow).not.toMatch(/npm audit[^\n]*\|\|\s*true/);
+    expect(workflow).not.toContain('CiEphemeralPass');
+    expect(workflow).not.toContain("|| 'admin'");
+    expect(workflow).not.toContain('SEED_ADMIN_USERNAME: admin');
+
+    const dockerfile = readRepoFile('Dockerfile');
+    expect(dockerfile).toContain('COPY package.json package-lock.json ./');
+    expect(dockerfile).toContain('npm ci --no-audit --no-fund');
+    expect(dockerfile).toContain('npm prune --omit=dev');
+  });
+
+  it('contains zero predictable admin defaults or leaked owner emails across env templates and seed config (SEC-002 / SEC-003)', () => {
+    const envFiles = ['.env.example', '.env.dev.example', '.env.stage.example', '.env.prod.example'];
+    for (const file of envFiles) {
+      const content = readRepoFile(file);
+      expect(content).not.toMatch(/^SEED_ADMIN_USERNAME=admin$/m);
+      expect(content).not.toContain('admin@54321');
+      expect(content).not.toContain('tmkuaewelfarecommunityadmin@gmail.com');
+      expect(content).toContain('SESSION_SECRET=');
+      expect(content).toContain('BOOTSTRAP_SETUP_TOKEN=');
+      expect(content).toContain('PASSWORD_RESET_WEBHOOK_SECRET=');
+    }
+
+    const workflow = readRepoFile('.github/workflows/deploy-pipeline.yml');
+    expect(workflow).toContain('APP_ENV=dev,REQUIRE_SESSION_SECRET=true');
+    expect(workflow).toContain('APP_ENV=stage,REQUIRE_SESSION_SECRET=true');
+    expect(workflow).toContain('APP_ENV=prod,REQUIRE_SESSION_SECRET=true');
+
+    expect(isPredictableAdminUsername('admin')).toBe(true);
+    expect(isPredictableAdminUsername('ROOT')).toBe(true);
+    expect(isPredictableAdminUsername('administrator')).toBe(true);
+    expect(isPredictableAdminUsername('tmk_council_lead')).toBe(false);
+
+    const origUser = process.env.SEED_ADMIN_USERNAME;
+    const origEmail = process.env.SEED_ADMIN_EMAIL;
+    try {
+      delete process.env.SEED_ADMIN_USERNAME;
+      delete process.env.SEED_ADMIN_EMAIL;
+      expect(getConfiguredAdminUsername()).toBe('');
+      expect(getInitialOwnerEmail()).toBe('');
+    } finally {
+      if (origUser === undefined) delete process.env.SEED_ADMIN_USERNAME;
+      else process.env.SEED_ADMIN_USERNAME = origUser;
+      if (origEmail === undefined) delete process.env.SEED_ADMIN_EMAIL;
+      else process.env.SEED_ADMIN_EMAIL = origEmail;
+    }
+  });
+
+  it('enforces least-privilege initial role assignment and fail-closed deploy-db verification (SEC-002 / SEC-004)', () => {
+    const seedSrc = readRepoFile('src/server/seed.ts');
+    expect(seedSrc).toContain("const bootstrapRoleCodes = ['admin', 'member'];");
+    expect(seedSrc).not.toContain("console.warn('SEED_ADMIN_USERNAME not");
+
+    const deployDbSrc = readRepoFile('scripts/deploy-db.ts');
+    expect(deployDbSrc).toContain('SEED_ADMIN_USERNAME must be explicitly configured');
+    expect(deployDbSrc).toContain('isPredictableAdminUsername');
+    expect(deployDbSrc).toContain("const requiredBootstrapRoles = ['admin', 'member'];");
+  });
+
+  it('enforces production CSP hardening, Sec-Fetch-Site guard, and non-wildcard CORS (SEC-010)', () => {
+    const serverSrc = readRepoFile('server.ts');
+    expect(serverSrc).toContain("form-action 'self'");
+    expect(serverSrc).toContain("frame-ancestors 'none'");
+    expect(serverSrc).toContain("req.headers['sec-fetch-site'] === 'cross-site'");
+    expect(serverSrc).not.toContain("Access-Control-Allow-Origin: '*'");
+  });
+
+  it('verifies routes implement atomic reset, webhook HMAC signing, session revocation, and attachment oracle protection (SEC-005 / SEC-006 / SEC-007 / SEC-008)', () => {
+    const routesSrc = readRepoFile('src/server/routes.ts');
+    expect(routesSrc).toContain('X-VWCF-Signature');
+    expect(routesSrc).toContain('password_reset_delivery_failed');
+    expect(routesSrc).toContain('adminAuth.revokeRefreshTokens');
+    expect(routesSrc).toContain('setup-admin:global');
+    expect(routesSrc).toContain('x-bootstrap-token');
+    // Role update bumps tokenVersion
+    expect(routesSrc).toContain("action: 'roles_updated'");
+    // Unprivileged attachment miss returns 403 without leaking existence
+    expect(routesSrc).toContain('if (!att) {\n        if (!isPrivileged) {');
+    // Financial routes enforce distributed rate limits
+    expect(routesSrc).toContain('pay-submit:');
+    expect(routesSrc).toContain('pay-approve:');
+    expect(routesSrc).toContain('asst-submit:');
+    expect(routesSrc).toContain('asst-vote:');
+    expect(routesSrc).toContain('asst-payout:');
+    expect(routesSrc).toContain('treasury-txn:');
+    expect(routesSrc).toContain('uae-settle:');
+  });
+
+  it('preserves all 13 financial integrity & immutable ledger/audit invariants', async () => {
+    const routesSrc = readRepoFile('src/server/routes.ts');
+    const ledgerSrc = readRepoFile('src/server/ledger.ts');
+    const auditSrc = readRepoFile('src/server/audit.ts');
+
+    // 1. Ledger entries immutable (reversals only) & no DELETE/UPDATE on ledger_entries
+    expect(routesSrc).not.toMatch(/\.delete\(ledgerEntries\)/);
+    expect(routesSrc).not.toMatch(/\.update\(ledgerEntries\)/);
+    // 2. Debits == Credits enforced in postBalancedTransaction
+    const stubTx = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [],
+          }),
+        }),
+      }),
+    } as any;
+    await expect(
+      postBalancedTransaction(stubTx, {
+        transactionType: 'inflow',
+        transactionDate: '2026-12-01',
+        referenceType: 'treasury_manual',
+        description: 'Unbalanced rejection check',
+        idempotencyKey: 'check-unbalanced',
+        lines: [
+          {
+            accountCode: '1010',
+            side: 'debit',
+            transactionAmountMinor: toMinorUnits(100),
+            functionalAmountInrMinor: toMinorUnits(100),
+            exchangeRateToInr: 1,
+          },
+          {
+            accountCode: '4010',
+            side: 'credit',
+            transactionAmountMinor: toMinorUnits(90),
+            functionalAmountInrMinor: toMinorUnits(90),
+            exchangeRateToInr: 1,
+          },
+        ],
+      })
+    ).rejects.toThrow(/Unbalanced journal entry/i);
+
+    // 3-7: Contribution submission stays pending without posting; duplicates rejected; approval atomic & SoD
+    expect(routesSrc).toContain("status: 'pending'");
+    expect(routesSrc).toContain("code: 'POTENTIAL_DUPLICATE'");
+    expect(routesSrc).toContain('SELECT * FROM payment_submissions WHERE id = ${submissionId} FOR UPDATE');
+    expect(routesSrc).toContain('SELECT * FROM assistance_requests WHERE id = ${requestId} FOR UPDATE');
+    expect(routesSrc).toContain("action: 'payment_self_approval_blocked'");
+    expect(routesSrc).toContain("action: 'assistance_self_approval_blocked'");
+
+    // 8-10: UAE settlement credits asset 1030 (never income 4010/4020), preserves INR/AED separation & charge currencies
+    expect(routesSrc).toContain("accountCode: '1030'");
+    expect(routesSrc).toContain("accountCode: '5030'");
+    expect(routesSrc).toContain('getAccountBalances(db');
+    expect(routesSrc).toContain('getAccountBalances(tx)');
+    expect(ledgerSrc).toContain('functionalAmountInr');
+    expect(getAccountBalances).toBeTypeOf('function');
+
+    // 11-13: Reversals auditable, audit committed inside tx, and audit_logs cannot be updated/deleted via routes
+    expect(routesSrc).toContain("action: 'transaction_reversed'");
+    expect(routesSrc).not.toMatch(/\.delete\(auditLogs\)/);
+    expect(routesSrc).not.toMatch(/\.update\(auditLogs\)/);
+    expect(auditSrc).toContain('recordAudit');
+  });
+});

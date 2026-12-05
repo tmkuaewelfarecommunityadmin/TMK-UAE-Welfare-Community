@@ -10,6 +10,8 @@ const executablePath =
 
 export default defineConfig({
   testDir: './tests/e2e/specs',
+  globalSetup: './tests/e2e/global-setup.ts',
+  globalTeardown: './tests/e2e/global-teardown.ts',
   timeout: 30_000,
   expect: {
     timeout: 10_000,

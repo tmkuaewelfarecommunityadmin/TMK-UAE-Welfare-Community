@@ -1,16 +1,30 @@
 import crypto from 'crypto';
 
-// Runtime-ephemeral 256-bit fallback key when SESSION_SECRET is not configured in env.
+// Runtime-ephemeral 256-bit fallback key when SESSION_SECRET is not configured in local dev/preview.
 const RUNTIME_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+
+export const SESSION_ALG = 'HS256';
+export const SESSION_ISSUER = 'vwcf-api';
+export const SESSION_AUDIENCE = 'vwcf-web';
+
+function isSessionSecretMandatory(): boolean {
+  const appEnv = (process.env.APP_ENV || '').trim().toLowerCase();
+  return (
+    process.env.REQUIRE_SESSION_SECRET === 'true' ||
+    appEnv === 'prod' ||
+    appEnv === 'stage' ||
+    appEnv === 'dev'
+  );
+}
 
 export function getSessionSecret(): string {
   const configured = process.env.SESSION_SECRET?.trim() || '';
   if (configured.length >= 32) {
     return configured;
   }
-  if (process.env.REQUIRE_SESSION_SECRET === 'true') {
+  if (isSessionSecretMandatory()) {
     throw new Error(
-      'SESSION_SECRET environment variable (minimum 32 characters) is required when REQUIRE_SESSION_SECRET=true.'
+      'SESSION_SECRET environment variable (minimum 32 characters) is required in deployed environments or when REQUIRE_SESSION_SECRET=true.'
     );
   }
   if (process.env.NODE_ENV !== 'production' && configured.length >= 16) {
@@ -21,9 +35,9 @@ export function getSessionSecret(): string {
 
 export function validateSessionSecretForStartup(): void {
   const configured = process.env.SESSION_SECRET?.trim() || '';
-  if (process.env.REQUIRE_SESSION_SECRET === 'true' && configured.length < 32) {
+  if (isSessionSecretMandatory() && configured.length < 32) {
     throw new Error(
-      'SESSION_SECRET environment variable (minimum 32 characters) is required when REQUIRE_SESSION_SECRET=true.'
+      'SESSION_SECRET environment variable (minimum 32 characters) is required in deployed environments or when REQUIRE_SESSION_SECRET=true.'
     );
   }
   if (process.env.NODE_ENV === 'production' && configured.length < 32) {
@@ -68,6 +82,10 @@ export function generateRandomToken(prefix = ''): string {
 }
 
 export interface SessionTokenPayload {
+  alg: typeof SESSION_ALG;
+  iss: string;
+  aud: string;
+  jti: string;
   userId: string;
   username: string;
   ver: number;
@@ -83,6 +101,10 @@ export function signSessionToken(
 ): string {
   const now = Math.floor(Date.now() / 1000);
   const payload: SessionTokenPayload = {
+    alg: SESSION_ALG,
+    iss: SESSION_ISSUER,
+    aud: SESSION_AUDIENCE,
+    jti: crypto.randomUUID(),
     userId,
     username,
     ver: tokenVersion,
@@ -95,10 +117,11 @@ export function signSessionToken(
 }
 
 export function verifySessionToken(token: string): SessionTokenPayload | null {
-  if (!token.startsWith('vwcf.')) return null;
+  if (typeof token !== 'string' || !token.startsWith('vwcf.')) return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [, encoded, sig] = parts;
+  if (!encoded || !sig) return null;
   let expectedSig: string;
   try {
     expectedSig = crypto
@@ -119,14 +142,39 @@ export function verifySessionToken(token: string): SessionTokenPayload | null {
     const parsed = JSON.parse(
       Buffer.from(encoded, 'base64url').toString('utf8')
     ) as Partial<SessionTokenPayload>;
-    if (!parsed.userId || !parsed.exp || parsed.exp < Math.floor(Date.now() / 1000)) {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    const now = Math.floor(Date.now() / 1000);
+    if (
+      parsed.alg !== SESSION_ALG ||
+      parsed.iss !== SESSION_ISSUER ||
+      parsed.aud !== SESSION_AUDIENCE ||
+      typeof parsed.userId !== 'string' ||
+      !parsed.userId ||
+      typeof parsed.username !== 'string' ||
+      !parsed.username ||
+      typeof parsed.ver !== 'number' ||
+      !Number.isInteger(parsed.ver) ||
+      parsed.ver < 1 ||
+      typeof parsed.iat !== 'number' ||
+      !Number.isFinite(parsed.iat) ||
+      typeof parsed.exp !== 'number' ||
+      !Number.isFinite(parsed.exp) ||
+      parsed.exp <= parsed.iat ||
+      parsed.exp < now
+    ) {
       return null;
     }
     return {
+      alg: SESSION_ALG,
+      iss: SESSION_ISSUER,
+      aud: SESSION_AUDIENCE,
+      jti: typeof parsed.jti === 'string' ? parsed.jti : '',
       userId: parsed.userId,
-      username: String(parsed.username || ''),
-      ver: typeof parsed.ver === 'number' ? parsed.ver : 1,
-      iat: typeof parsed.iat === 'number' ? parsed.iat : 0,
+      username: parsed.username,
+      ver: parsed.ver,
+      iat: parsed.iat,
       exp: parsed.exp,
     };
   } catch {

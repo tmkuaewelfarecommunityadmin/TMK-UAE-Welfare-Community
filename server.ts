@@ -40,21 +40,24 @@ async function startServer() {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
     if (process.env.NODE_ENV === 'production' && !req.path.startsWith('/api/attachments/')) {
-      res.setHeader(
-        'Content-Security-Policy',
-        [
-          "default-src 'self'",
-          "script-src 'self' https://apis.google.com https://www.gstatic.com",
-          "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-          "font-src 'self' https://fonts.gstatic.com data:",
-          "img-src 'self' data: blob: https:",
-          "connect-src 'self' https://*.googleapis.com https://securetoken.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com",
-          "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
-          "worker-src 'self'",
-          "object-src 'none'",
-          "base-uri 'self'",
-        ].join('; ')
-      );
+      const appEnv = (process.env.APP_ENV || '').trim().toLowerCase();
+      const directives = [
+        "default-src 'self'",
+        "script-src 'self' https://apis.google.com https://www.gstatic.com",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' https://fonts.gstatic.com data:",
+        "img-src 'self' data: blob: https:",
+        "connect-src 'self' https://*.googleapis.com https://securetoken.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com",
+        "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
+        "worker-src 'self'",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+      ];
+      if (appEnv === 'prod' || appEnv === 'stage' || appEnv === 'dev') {
+        directives.push("frame-ancestors 'none'");
+      }
+      res.setHeader('Content-Security-Policy', directives.join('; '));
     }
     runWithCorrelationId(correlationId, () => next());
   });
@@ -62,6 +65,11 @@ async function startServer() {
   // Cross-origin CSRF/CORS guard for state-changing API requests (never uses wildcard CORS)
   app.use('/api', (req, res, next) => {
     if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      if (req.headers['sec-fetch-site'] === 'cross-site') {
+        return res.status(403).json({
+          error: 'Forbidden: Cross-site state-changing request rejected.',
+        });
+      }
       const originHeader = req.headers.origin;
       if (originHeader) {
         try {
