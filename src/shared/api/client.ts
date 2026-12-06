@@ -1,19 +1,18 @@
 // In-memory auth token store (never written to localStorage/sessionStorage)
-let activeTokenProvider: (() => Promise<string | null>) | null = null;
 let memorySessionToken: string | null = null;
 
 export function setMemorySessionToken(token: string | null) {
   memorySessionToken = token;
 }
 
-export function setFirebaseTokenProvider(provider: (() => Promise<string | null>) | null) {
-  activeTokenProvider = provider;
+export function notifyAuthUpdated() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('vwcf:auth-updated'));
+  }
 }
 
 export async function getActiveBearerToken(): Promise<string | null> {
-  if (memorySessionToken) return memorySessionToken;
-  if (activeTokenProvider) return await activeTokenProvider();
-  return null;
+  return memorySessionToken;
 }
 
 export async function apiFetch<T = any>(

@@ -43,12 +43,12 @@ async function startServer() {
       const appEnv = (process.env.APP_ENV || '').trim().toLowerCase();
       const directives = [
         "default-src 'self'",
-        "script-src 'self' https://apis.google.com https://www.gstatic.com",
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "script-src 'self' https://accounts.google.com",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com",
         "font-src 'self' https://fonts.gstatic.com data:",
         "img-src 'self' data: blob: https:",
-        "connect-src 'self' https://*.googleapis.com https://securetoken.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com",
-        "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
+        "connect-src 'self' https://accounts.google.com https://oauth2.googleapis.com https://www.googleapis.com",
+        "frame-src 'self' https://accounts.google.com",
         "worker-src 'self'",
         "object-src 'none'",
         "base-uri 'self'",

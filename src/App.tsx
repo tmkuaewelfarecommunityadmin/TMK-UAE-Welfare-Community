@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signOut } from 'firebase/auth';
 import {
   FileCheck2,
   Globe,
@@ -18,10 +17,9 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { auth } from './lib/firebase';
 import {
   apiFetch,
-  setFirebaseTokenProvider,
+  getActiveBearerToken,
   setMemorySessionToken,
 } from './shared/api/client';
 import type { Language } from './shared/i18n/translations';
@@ -62,6 +60,7 @@ export default function App() {
 
   const [user, setUser] = useState<UserSession | null>(null);
   const [siteConfig, setSiteConfig] = useState<SiteConfig | null>(null);
+  const [googleClientId, setGoogleClientId] = useState<string>('');
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabKey>('dashboard');
@@ -84,9 +83,12 @@ export default function App() {
   }, [appTitle]);
 
   useEffect(() => {
-    apiFetch<{ config: SiteConfig | null }>('/api/public/site-config', { skipAuth: true })
+    apiFetch<{ config: SiteConfig | null; googleClientId?: string }>('/api/public/site-config', {
+      skipAuth: true,
+    })
       .then((res) => {
         if (res.config) setSiteConfig(res.config);
+        if (res.googleClientId) setGoogleClientId(res.googleClientId);
       })
       .catch(() => {
         // Fallback to static translation defaults when offline
@@ -118,34 +120,32 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
-      if (fbUser) {
-        setMemorySessionToken(null);
-        setFirebaseTokenProvider(() => fbUser.getIdToken());
+    let active = true;
+    const init = async () => {
+      const token = await getActiveBearerToken();
+      if (token && active) {
         await fetchCurrentProfile(true);
-      } else {
-        setFirebaseTokenProvider(null);
-        // Preserve username/password session if active; otherwise user is signed out
-        setUser((prev) => prev);
       }
-      setAuthLoading(false);
-    });
-    return () => unsubscribe();
+      if (active) setAuthLoading(false);
+    };
+    void init();
+
+    const handleAuthUpdated = () => {
+      void fetchCurrentProfile(true);
+    };
+    window.addEventListener('vwcf:auth-updated', handleAuthUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener('vwcf:auth-updated', handleAuthUpdated);
+    };
   }, [fetchCurrentProfile]);
 
   const handleSignOut = async () => {
     setMemorySessionToken(null);
-    setFirebaseTokenProvider(null);
+    window.google?.accounts?.id?.disableAutoSelect?.();
     setUser(null);
     setAuthError(null);
     setActiveTab('dashboard');
-    try {
-      if (auth.currentUser) {
-        await signOut(auth);
-      }
-    } catch {
-      // Ignore signout errors
-    }
   };
 
   const navItems = useMemo(() => {
@@ -206,6 +206,7 @@ export default function App() {
         <AuthPortal
           lang={lang}
           siteConfig={siteConfig}
+          googleClientId={googleClientId}
           onToggleLang={() => setLang((l) => (l === 'en' ? 'ta' : 'en'))}
           onPasswordLoginSuccess={() => fetchCurrentProfile(true)}
           externalError={authError}

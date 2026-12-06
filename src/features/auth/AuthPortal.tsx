@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { signInWithPopup } from 'firebase/auth';
 import {
   Check,
   ChevronLeft,
@@ -12,8 +11,8 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
-import { auth, googleAuthProvider } from '../../lib/firebase';
 import { apiFetch, fileToBase64Attachment, setMemorySessionToken } from '../../shared/api/client';
+import { GoogleSignInButton } from '../../shared/components/GoogleSignInButton';
 import { StatusText, formatMoney } from '../../shared/components/StatusText';
 import type { Language } from '../../shared/i18n/translations';
 import { translations } from '../../shared/i18n/translations';
@@ -23,6 +22,7 @@ import type { SiteConfig } from '../../shared/siteConfig';
 interface AuthPortalProps {
   lang: Language;
   siteConfig: SiteConfig | null;
+  googleClientId?: string;
   onToggleLang: () => void;
   onPasswordLoginSuccess: () => Promise<void>;
   externalError?: string | null;
@@ -31,6 +31,7 @@ interface AuthPortalProps {
 export const AuthPortal: React.FC<AuthPortalProps> = ({
   lang,
   siteConfig,
+  googleClientId,
   onToggleLang,
   onPasswordLoginSuccess,
   externalError,
@@ -179,19 +180,6 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       active = false;
     };
   }, [section]);
-
-  const handleGoogleSignIn = async () => {
-    setAuthError(null);
-    setAuthBusy(true);
-    try {
-      setMemorySessionToken(null);
-      await signInWithPopup(auth, googleAuthProvider);
-    } catch (err: any) {
-      setAuthError(err?.message || 'Google Sign-In failed.');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
 
   const handleUsernameLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -651,14 +639,12 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
               )}
 
               <div className="mt-6">
-                <button
-                  type="button"
-                  disabled={authBusy}
-                  onClick={handleGoogleSignIn}
-                  className="flex min-h-[44px] w-full items-center justify-center gap-2.5 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-900 transition hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:hover:bg-slate-700"
-                >
-                  <span>{t.loginWithGoogle}</span>
-                </button>
+                <GoogleSignInButton
+                  lang={lang}
+                  googleClientId={googleClientId}
+                  onError={setAuthError}
+                  onSuccess={onPasswordLoginSuccess}
+                />
               </div>
 
               <div className="my-6 flex items-center gap-3 text-xs text-slate-400">

@@ -88,6 +88,7 @@ export interface SessionTokenPayload {
   jti: string;
   userId: string;
   username: string;
+  authMethod: 'password' | 'sso';
   ver: number;
   iat: number;
   exp: number;
@@ -97,7 +98,8 @@ export function signSessionToken(
   userId: string,
   username: string,
   ttlSeconds = 60 * 60 * 12,
-  tokenVersion = 1
+  tokenVersion = 1,
+  authMethod: 'password' | 'sso' = 'password'
 ): string {
   const now = Math.floor(Date.now() / 1000);
   const payload: SessionTokenPayload = {
@@ -107,6 +109,7 @@ export function signSessionToken(
     jti: crypto.randomUUID(),
     userId,
     username,
+    authMethod,
     ver: tokenVersion,
     iat: now,
     exp: now + ttlSeconds,
@@ -154,6 +157,9 @@ export function verifySessionToken(token: string): SessionTokenPayload | null {
       !parsed.userId ||
       typeof parsed.username !== 'string' ||
       !parsed.username ||
+      (parsed.authMethod !== undefined &&
+        parsed.authMethod !== 'password' &&
+        parsed.authMethod !== 'sso') ||
       typeof parsed.ver !== 'number' ||
       !Number.isInteger(parsed.ver) ||
       parsed.ver < 1 ||
@@ -173,6 +179,7 @@ export function verifySessionToken(token: string): SessionTokenPayload | null {
       jti: typeof parsed.jti === 'string' ? parsed.jti : '',
       userId: parsed.userId,
       username: parsed.username,
+      authMethod: parsed.authMethod === 'sso' ? 'sso' : 'password',
       ver: parsed.ver,
       iat: parsed.iat,
       exp: parsed.exp,

@@ -7,7 +7,7 @@ import {
   recordAudit,
   runWithCorrelationId,
 } from '../../src/server/audit.ts';
-import { canLinkVerifiedFirebaseEmail } from '../../src/server/auth.ts';
+import { canLinkVerifiedGoogleEmail } from '../../src/server/auth.ts';
 import { fromMinorUnits, toMinorUnits } from '../../src/server/ledger.ts';
 
 describe('security audit, redaction, FX precision, and approval rules', () => {
@@ -61,11 +61,11 @@ describe('security audit, redaction, FX precision, and approval rules', () => {
     expect(redactAuditPayload(['array-root'])).toBeNull();
   });
 
-  it('requires verified Firebase email claims before account matching (AUTH-006)', () => {
-    expect(canLinkVerifiedFirebaseEmail({ email: 'a@b.com', email_verified: true })).toBe(true);
-    expect(canLinkVerifiedFirebaseEmail({ email: 'a@b.com', email_verified: false })).toBe(false);
-    expect(canLinkVerifiedFirebaseEmail({ email: 'a@b.com' })).toBe(false);
-    expect(canLinkVerifiedFirebaseEmail({ email: '', email_verified: true })).toBe(false);
+  it('requires verified Google email claims before account matching (AUTH-006)', () => {
+    expect(canLinkVerifiedGoogleEmail({ email: 'a@b.com', email_verified: true })).toBe(true);
+    expect(canLinkVerifiedGoogleEmail({ email: 'a@b.com', email_verified: false })).toBe(false);
+    expect(canLinkVerifiedGoogleEmail({ email: 'a@b.com' })).toBe(false);
+    expect(canLinkVerifiedGoogleEmail({ email: '', email_verified: true })).toBe(false);
   });
 
   it('preserves exact functional INR double-entry parity during UAE AED FX settlement rounding (LEDGER-005)', () => {

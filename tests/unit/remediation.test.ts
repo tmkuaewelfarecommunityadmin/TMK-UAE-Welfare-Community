@@ -15,12 +15,14 @@ function readRepoFile(relPath: string): string {
 describe('Second-Round Security Remediation & Financial Integrity Checks', () => {
   it('enforces lockfile, package manager hygiene, and blocking vulnerability audit across CI and Dockerfile (SEC-001)', () => {
     expect(fs.existsSync(path.resolve(process.cwd(), 'package-lock.json'))).toBe(true);
-    expect(fs.existsSync(path.resolve(process.cwd(), 'bun.lock'))).toBe(false);
+    const dockerignore = readRepoFile('.dockerignore');
+    expect(dockerignore).toContain('bun.lock');
 
     const workflow = readRepoFile('.github/workflows/deploy-pipeline.yml');
     expect(workflow).toContain('npm ci --no-audit --no-fund');
     expect(workflow).toContain('npm audit --omit=dev --audit-level=high');
     expect(workflow).not.toMatch(/npm audit[^\n]*\|\|\s*true/);
+    expect(workflow).not.toContain('bun install');
     expect(workflow).not.toContain('CiEphemeralPass');
     expect(workflow).not.toContain("|| 'admin'");
     expect(workflow).not.toContain('SEED_ADMIN_USERNAME: admin');
@@ -29,6 +31,7 @@ describe('Second-Round Security Remediation & Financial Integrity Checks', () =>
     expect(dockerfile).toContain('COPY package.json package-lock.json ./');
     expect(dockerfile).toContain('npm ci --no-audit --no-fund');
     expect(dockerfile).toContain('npm prune --omit=dev');
+    expect(dockerfile).not.toContain('bun.lock');
   });
 
   it('contains zero predictable admin defaults or leaked owner emails across env templates and seed config (SEC-002 / SEC-003)', () => {
@@ -84,14 +87,23 @@ describe('Second-Round Security Remediation & Financial Integrity Checks', () =>
     expect(serverSrc).toContain("form-action 'self'");
     expect(serverSrc).toContain("frame-ancestors 'none'");
     expect(serverSrc).toContain("req.headers['sec-fetch-site'] === 'cross-site'");
+    expect(serverSrc).toContain('https://accounts.google.com');
+    expect(serverSrc).not.toContain('firebaseio.com');
     expect(serverSrc).not.toContain("Access-Control-Allow-Origin: '*'");
+
+    const pkg = readRepoFile('package.json');
+    expect(pkg).toContain('"google-auth-library"');
+    expect(pkg).not.toContain('"firebase"');
+    expect(pkg).not.toContain('"firebase-admin"');
   });
 
   it('verifies routes implement atomic reset, webhook HMAC signing, session revocation, and attachment oracle protection (SEC-005 / SEC-006 / SEC-007 / SEC-008)', () => {
     const routesSrc = readRepoFile('src/server/routes.ts');
     expect(routesSrc).toContain('X-VWCF-Signature');
     expect(routesSrc).toContain('password_reset_delivery_failed');
-    expect(routesSrc).toContain('adminAuth.revokeRefreshTokens');
+    expect(routesSrc).toContain("'/auth/google'");
+    expect(routesSrc).toContain('authenticateGoogleCredential');
+    expect(routesSrc).toContain('tokenVersion: sql`${userAccounts.tokenVersion} + 1`');
     expect(routesSrc).toContain('setup-admin:global');
     expect(routesSrc).toContain('x-bootstrap-token');
     // Role update bumps tokenVersion

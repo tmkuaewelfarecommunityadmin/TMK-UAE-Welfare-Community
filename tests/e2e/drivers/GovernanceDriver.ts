@@ -17,9 +17,7 @@ export class GovernanceDriver {
         'Approval and non-member role actions are enabled only when signed in with Google SSO. Standard member submissions remain active.'
       )
     ).toBeVisible();
-    await expect(
-      this.page.getByRole('button', { name: 'Continue with Google' })
-    ).toBeVisible();
+    await expect(this.page.getByTestId('google-sso-button')).toBeVisible();
   }
 
   async assertNoHorizontalOverflow(label: string): Promise<void> {

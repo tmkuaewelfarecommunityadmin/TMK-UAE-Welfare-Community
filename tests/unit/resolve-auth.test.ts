@@ -1,17 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const verifyIdTokenMock = vi.fn();
+const verifyGoogleIdTokenMock = vi.fn();
 const ensureReferenceDataMock = vi.fn(async () => {});
 const recordAuditMock = vi.fn(async () => {});
 
 let selectResultsQueue: unknown[][] = [];
 let updateReturningQueue: unknown[][] = [];
 
-vi.mock('../../src/lib/firebase-admin.ts', () => ({
-  FIREBASE_PROJECT_ID: 'welfare-community-app',
-  adminAuth: {
-    verifyIdToken: verifyIdTokenMock,
-  },
+vi.mock('../../src/lib/google-auth.ts', () => ({
+  GOOGLE_CLIENT_ID: '187598253016-test.apps.googleusercontent.com',
+  verifyGoogleIdToken: verifyGoogleIdTokenMock,
 }));
 
 vi.mock('../../src/server/seed.ts', () => ({
@@ -47,9 +45,12 @@ vi.mock('../../src/db/index.ts', () => {
 
   const updateChain = () => ({
     set: () => ({
-      where: () => ({
-        returning: async () => nextUpdate(),
-      }),
+      where: () => {
+        const resPromise = Promise.resolve(undefined);
+        return Object.assign(resPromise, {
+          returning: async () => nextUpdate(),
+        });
+      },
     }),
   });
 
@@ -81,116 +82,51 @@ vi.mock('../../src/db/index.ts', () => {
   };
 });
 
-describe('resolveAuthFromToken security gates (AUTH-006 / RBAC-005 / SEC-004)', () => {
+describe('Google Auth & Session Security Gates (google-auth-library / RBAC-005 / SEC-004)', () => {
   beforeEach(() => {
-    verifyIdTokenMock.mockReset();
+    verifyGoogleIdTokenMock.mockReset();
     recordAuditMock.mockReset();
     ensureReferenceDataMock.mockClear();
     selectResultsQueue = [];
     updateReturningQueue = [];
   });
 
-  it('enforces Firebase project aud/iss binding and revocation checking on verifyIdToken', async () => {
-    const { resolveAuthFromToken } = await import('../../src/server/auth.ts');
+  it('rejects invalid Google ID credentials and unverified emails cleanly', async () => {
+    const { authenticateGoogleCredential } = await import('../../src/server/auth.ts');
 
-    // Case 1: Wrong audience / issuer rejected even if Firebase signature verified
-    verifyIdTokenMock.mockResolvedValueOnce({
-      uid: 'fb-uid-wrong-aud',
-      email: 'owner@example.com',
-      email_verified: true,
-      aud: 'other-firebase-project',
-      iss: 'https://securetoken.google.com/other-firebase-project',
-      auth_time: Math.floor(Date.now() / 1000),
-    });
-
-    const wrongProjectRes = await resolveAuthFromToken('foreign-project-token');
-    expect(verifyIdTokenMock).toHaveBeenCalledWith('foreign-project-token', true);
-    expect(wrongProjectRes).toEqual({
-      error: 'Unauthorized: Invalid authentication token.',
+    verifyGoogleIdTokenMock.mockRejectedValueOnce(new Error('Wrong audience'));
+    const invalidRes = await authenticateGoogleCredential('bad-google-jwt');
+    expect(verifyGoogleIdTokenMock).toHaveBeenCalledWith('bad-google-jwt');
+    expect(invalidRes).toEqual({
+      error: 'Unauthorized: Invalid Google authentication credential.',
       status: 401,
     });
 
-    // Case 2: Revoked Firebase ID token rejected with 401 (never falls back to checkRevoked=false)
-    verifyIdTokenMock.mockRejectedValueOnce(
-      Object.assign(new Error('ID token has been revoked'), { code: 'auth/id-token-revoked' })
-    );
-    const revokedRes = await resolveAuthFromToken('revoked-token');
-    expect(verifyIdTokenMock).toHaveBeenCalledTimes(2);
-    expect(revokedRes).toEqual({
-      error: 'Unauthorized: Invalid authentication token.',
-      status: 401,
-    });
-
-    // Case 3: Identity Toolkit ADC unavailable (auth/internal-error) falls back to checkRevoked=false cryptographic check + aud/iss
-    verifyIdTokenMock
-      .mockRejectedValueOnce(
-        Object.assign(new Error('Identity Toolkit disabled in host project'), {
-          code: 'auth/internal-error',
-        })
-      )
-      .mockResolvedValueOnce({
-        uid: 'fb-uid-fallback',
-        email: 'member@example.com',
-        email_verified: true,
-        aud: 'welfare-community-app',
-        iss: 'https://securetoken.google.com/welfare-community-app',
-        auth_time: Math.floor(Date.now() / 1000),
-      });
-    selectResultsQueue = [
-      [
-        {
-          id: 'ua-fallback',
-          memberId: 'm-fallback',
-          username: 'fb_member',
-          recoveryEmail: 'member@example.com',
-          status: 'active',
-          preferredLanguage: 'en',
-        },
-      ],
-      [{ id: 'm-fallback', fullNameEn: 'Fallback Member', fullNameTa: null, email: 'member@example.com' }],
-      [{ code: 'member' }],
-    ];
-    const fallbackRes = await resolveAuthFromToken('valid-token-no-toolkit-iam');
-    expect(verifyIdTokenMock).toHaveBeenNthCalledWith(3, 'valid-token-no-toolkit-iam', true);
-    expect(verifyIdTokenMock).toHaveBeenNthCalledWith(4, 'valid-token-no-toolkit-iam', false);
-    expect('error' in fallbackRes).toBe(false);
-    if (!('error' in fallbackRes)) {
-      expect(fallbackRes.authMethod).toBe('sso');
-      expect(fallbackRes.username).toBe('fb_member');
-    }
-  });
-
-  it('rejects Firebase SSO linking when email_verified is false (AUTH-006)', async () => {
-    const { resolveAuthFromToken } = await import('../../src/server/auth.ts');
-
-    verifyIdTokenMock.mockResolvedValue({
-      uid: 'fb-uid-unverified',
+    verifyGoogleIdTokenMock.mockResolvedValueOnce({
+      sub: '110169484474386276334',
       email: 'owner@example.com',
       email_verified: false,
-      aud: 'welfare-community-app',
-      iss: 'https://securetoken.google.com/welfare-community-app',
+      aud: '187598253016-test.apps.googleusercontent.com',
+      iss: 'https://accounts.google.com',
       auth_time: Math.floor(Date.now() / 1000),
     });
-
-    // Query by authUserId -> not found; since email_verified is false, recovery/owner lookup must NOT run
     selectResultsQueue = [[]];
-
-    const result = await resolveAuthFromToken('firebase-id-token-unverified');
-    expect(result).toMatchObject({ status: 403 });
-    expect('error' in result && result.error).toMatch(/unverified|not provisioned/i);
+    const unverifiedRes = await authenticateGoogleCredential('unverified-google-jwt');
+    expect(unverifiedRes).toMatchObject({ status: 403 });
+    expect('error' in unverifiedRes && unverifiedRes.error).toMatch(/unverified|not provisioned/i);
     expect(recordAuditMock).not.toHaveBeenCalled();
   });
 
-  it('links recovery email when email_verified is true and rejects disabled accounts', async () => {
-    const { resolveAuthFromToken } = await import('../../src/server/auth.ts');
+  it('links verified recovery emails, migrates legacy UIDs safely, rejects disabled accounts, and mints sso session tokens', async () => {
+    const { authenticateGoogleCredential, resolveAuthFromToken } = await import('../../src/server/auth.ts');
 
     // Case 1: Disabled account rejected with 403
-    verifyIdTokenMock.mockResolvedValue({
-      uid: 'fb-uid-disabled',
+    verifyGoogleIdTokenMock.mockResolvedValueOnce({
+      sub: '110169484474386276335',
       email: 'member@example.com',
       email_verified: true,
-      aud: 'welfare-community-app',
-      iss: 'https://securetoken.google.com/welfare-community-app',
+      aud: '187598253016-test.apps.googleusercontent.com',
+      iss: 'https://accounts.google.com',
       auth_time: Math.floor(Date.now() / 1000),
     });
     selectResultsQueue = [
@@ -205,32 +141,33 @@ describe('resolveAuthFromToken security gates (AUTH-006 / RBAC-005 / SEC-004)', 
         },
       ],
     ];
-    const disabledRes = await resolveAuthFromToken('firebase-token-disabled');
+    const disabledRes = await authenticateGoogleCredential('disabled-google-jwt');
     expect(disabledRes).toEqual({
       error: 'Access denied: Account is disabled.',
       status: 403,
     });
 
-    // Case 2: Valid verified Firebase SSO token populates authTime and records linking audit
-    verifyIdTokenMock.mockResolvedValue({
-      uid: 'fb-uid-fresh',
+    // Case 2: Valid verified Google SSO migrates legacy non-numeric UID & returns signed sso vwcf token
+    verifyGoogleIdTokenMock.mockResolvedValueOnce({
+      sub: '110169484474386276999',
       email: 'committee@example.com',
       email_verified: true,
-      aud: 'welfare-community-app',
-      iss: 'https://securetoken.google.com/welfare-community-app',
+      aud: '187598253016-test.apps.googleusercontent.com',
+      iss: 'https://accounts.google.com',
       name: 'Committee User',
       auth_time: 1733400000,
     });
     selectResultsQueue = [
-      [], // authUserId lookup
+      [], // authUserId (Google sub) lookup
       [
         {
           id: 'ua-committee',
           memberId: 'm-committee',
           username: 'committee1',
           recoveryEmail: 'committee@example.com',
-          authUserId: null,
+          authUserId: 'legacyFirebaseUid28CharsXyz',
           status: 'active',
+          tokenVersion: 3,
           preferredLanguage: 'en',
         },
       ], // recoveryEmail lookup
@@ -244,24 +181,76 @@ describe('resolveAuthFromToken security gates (AUTH-006 / RBAC-005 / SEC-004)', 
           memberId: 'm-committee',
           username: 'committee1',
           recoveryEmail: 'committee@example.com',
-          authUserId: 'fb-uid-fresh',
+          authUserId: '110169484474386276999',
           status: 'active',
+          tokenVersion: 3,
           preferredLanguage: 'en',
         },
       ],
     ];
 
-    const okRes = await resolveAuthFromToken('firebase-token-verified');
+    const okRes = await authenticateGoogleCredential('valid-google-jwt');
     expect('error' in okRes).toBe(false);
     if (!('error' in okRes)) {
-      expect(okRes.authMethod).toBe('sso');
-      expect(okRes.authTime).toBe(1733400000);
-      expect(okRes.roles).toEqual(['committee_member', 'member']);
+      expect(okRes.token.startsWith('vwcf.')).toBe(true);
+      expect(okRes.user.authMethod).toBe('sso');
+      expect(okRes.user.roles).toEqual(['committee_member', 'member']);
+
+      // Verify returned vwcf. sso token resolves with authMethod === 'sso' and matches DB tokenVersion 3
+      selectResultsQueue = [
+        [
+          {
+            id: 'ua-committee',
+            memberId: 'm-committee',
+            username: 'committee1',
+            recoveryEmail: 'committee@example.com',
+            status: 'active',
+            tokenVersion: 3,
+            preferredLanguage: 'en',
+          },
+        ],
+        [{ id: 'm-committee', fullNameEn: 'Committee User', fullNameTa: null, email: 'committee@example.com' }],
+        [{ code: 'committee_member' }, { code: 'member' }],
+      ];
+      const verifiedSession = await resolveAuthFromToken(okRes.token);
+      expect('error' in verifiedSession).toBe(false);
+      if (!('error' in verifiedSession)) {
+        expect(verifiedSession.authMethod).toBe('sso');
+        expect(verifiedSession.roles).toEqual(['committee_member', 'member']);
+      }
     }
     expect(recordAuditMock).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ action: 'sso_account_linked', entityId: 'ua-committee' })
     );
+
+    // Case 3: Rejects account already linked to a different Google numeric sub
+    verifyGoogleIdTokenMock.mockResolvedValueOnce({
+      sub: '110169484474386279999',
+      email: 'committee@example.com',
+      email_verified: true,
+      aud: '187598253016-test.apps.googleusercontent.com',
+      iss: 'https://accounts.google.com',
+    });
+    selectResultsQueue = [
+      [],
+      [
+        {
+          id: 'ua-committee',
+          memberId: 'm-committee',
+          username: 'committee1',
+          recoveryEmail: 'committee@example.com',
+          authUserId: '110169484474386276999',
+          status: 'active',
+          tokenVersion: 3,
+        },
+      ],
+    ];
+    const conflictRes = await authenticateGoogleCredential('different-google-sub-jwt');
+    expect(conflictRes).toEqual({
+      error: 'Account is already linked to a different Google identity.',
+      status: 403,
+    });
   });
 
   it('blocks provisionInitialOwner when an administrator role already exists (one-time bootstrap lock)', async () => {
@@ -273,15 +262,21 @@ describe('resolveAuthFromToken security gates (AUTH-006 / RBAC-005 / SEC-004)', 
     ];
 
     await expect(
-      provisionInitialOwner('new-firebase-uid', 'owner@example.com', 'Owner')
+      provisionInitialOwner('110169484474386270001', 'owner@example.com', 'Owner')
     ).rejects.toMatchObject({ statusCode: 403 });
   });
 
-  it('rejects password session tokens when tokenVersion does not match DB (RBAC-005 / AUTH-010)', async () => {
+  it('rejects non-vwcf bearer tokens and stale tokenVersion sessions for both password and SSO tokens', async () => {
     const { signSessionToken } = await import('../../src/server/crypto.ts');
     const { resolveAuthFromToken } = await import('../../src/server/auth.ts');
 
-    const staleToken = signSessionToken('ua-1', 'alice', 3600, 1);
+    const rawExternal = await resolveAuthFromToken('eyJhbGciOiJSUzI1NiJ9.fake.sig');
+    expect(rawExternal).toEqual({
+      error: 'Unauthorized: Invalid authentication token.',
+      status: 401,
+    });
+
+    const staleSsoToken = signSessionToken('ua-1', 'alice', 3600, 1, 'sso');
     selectResultsQueue = [
       [
         {
@@ -294,7 +289,7 @@ describe('resolveAuthFromToken security gates (AUTH-006 / RBAC-005 / SEC-004)', 
       ],
     ];
 
-    const res = await resolveAuthFromToken(staleToken);
+    const res = await resolveAuthFromToken(staleSsoToken);
     expect(res).toEqual({
       error: 'Unauthorized: Session expired after credential update.',
       status: 401,

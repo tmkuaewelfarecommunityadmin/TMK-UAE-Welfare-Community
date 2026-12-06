@@ -2,9 +2,9 @@ import type { NextFunction, Request, Response } from 'express';
 import { eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { memberRoles, members, roles, userAccounts } from '../db/schema.ts';
-import { adminAuth, FIREBASE_PROJECT_ID } from '../lib/firebase-admin.ts';
+import { verifyGoogleIdToken } from '../lib/google-auth.ts';
 import { recordAudit } from './audit.ts';
-import { verifySessionToken } from './crypto.ts';
+import { signSessionToken, verifySessionToken } from './crypto.ts';
 import {
   DEFAULT_ADMIN_USERNAME,
   ensureReferenceData,
@@ -33,6 +33,8 @@ export interface AuthedRequest extends Request {
   auth?: AuthContext;
 }
 
+const GOOGLE_SUB_REGEX = /^\d{15,30}$/;
+
 async function loadRolesForMember(memberId: string | null): Promise<RoleCode[]> {
   if (!memberId) return [];
   const rows = await db
@@ -43,45 +45,12 @@ async function loadRolesForMember(memberId: string | null): Promise<RoleCode[]> 
   return rows.map((r) => r.code as RoleCode);
 }
 
-const REVOCATION_LOOKUP_UNAVAILABLE_CODES = new Set([
-  'auth/internal-error',
-  'auth/insufficient-permission',
-  'app/invalid-credential',
-  'app/network-error',
-  'app/internal-error',
-]);
-
-let warnedRevocationFallback = false;
-
-export async function verifyFirebaseBearerToken(token: string) {
-  let decoded;
-  try {
-    decoded = await adminAuth.verifyIdToken(token, true);
-  } catch (err: any) {
-    const code = typeof err?.code === 'string' ? err.code : '';
-    if (REVOCATION_LOOKUP_UNAVAILABLE_CODES.has(code)) {
-      if (!warnedRevocationFallback) {
-        warnedRevocationFallback = true;
-        console.warn(
-          `[auth] Firebase Identity Toolkit revocation lookup unavailable (${code}); falling back to cryptographic ID token verification.`
-        );
-      }
-      decoded = await adminAuth.verifyIdToken(token, false);
-    } else {
-      throw err;
-    }
-  }
-  if (FIREBASE_PROJECT_ID) {
-    const expectedIss = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
-    if (decoded.aud !== FIREBASE_PROJECT_ID || decoded.iss !== expectedIss) {
-      throw new Error('Firebase project/audience mismatch');
-    }
-  }
-  return decoded;
+export async function verifyGoogleSsoToken(idToken: string) {
+  return verifyGoogleIdToken(idToken);
 }
 
 export async function provisionInitialOwner(
-  uid: string,
+  googleSub: string,
   email: string,
   displayName?: string
 ): Promise<string> {
@@ -105,13 +74,13 @@ export async function provisionInitialOwner(
   return await db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(914202)`);
 
-    const existingByUid = await tx
+    const existingBySub = await tx
       .select()
       .from(userAccounts)
-      .where(eq(userAccounts.authUserId, uid))
+      .where(eq(userAccounts.authUserId, googleSub))
       .limit(1);
-    if (existingByUid.length > 0) {
-      return existingByUid[0].id;
+    if (existingBySub.length > 0) {
+      return existingBySub[0].id;
     }
 
     // One-time lock: if ANY administrator role assignment already exists, block re-provisioning.
@@ -166,7 +135,7 @@ export async function provisionInitialOwner(
       .insert(userAccounts)
       .values({
         memberId: createdMember.id,
-        authUserId: uid,
+        authUserId: googleSub,
         username: adminUsername,
         recoveryEmail: normalizedEmail,
         status: 'active',
@@ -215,66 +184,29 @@ export async function provisionInitialOwner(
   });
 }
 
-export function canLinkVerifiedFirebaseEmail(decoded: {
+export function canLinkVerifiedGoogleEmail(decoded: {
   email?: string | null;
   email_verified?: boolean;
 }): boolean {
   return Boolean(decoded.email && decoded.email_verified === true);
 }
 
-export async function resolveAuthFromToken(token: string): Promise<AuthContext | { error: string; status: number }> {
+export async function authenticateGoogleCredential(
+  credential: string
+): Promise<{ token: string; user: AuthContext } | { error: string; status: number }> {
   await ensureReferenceData();
 
-  // 1. Check custom signed username/password token
-  if (token.startsWith('vwcf.')) {
-    const payload = verifySessionToken(token);
-    if (!payload) {
-      return { error: 'Unauthorized: Invalid or expired session token.', status: 401 };
-    }
-    const [account] = await db
-      .select()
-      .from(userAccounts)
-      .where(eq(userAccounts.id, payload.userId))
-      .limit(1);
-    if (!account) {
-      return { error: 'Unauthorized: Account not found.', status: 401 };
-    }
-    if (account.status !== 'active') {
-      return { error: 'Access denied: Account is disabled.', status: 403 };
-    }
-    if ((account.tokenVersion ?? 1) !== payload.ver) {
-      return { error: 'Unauthorized: Session expired after credential update.', status: 401 };
-    }
-    const member = account.memberId
-      ? (await db.select().from(members).where(eq(members.id, account.memberId)).limit(1))[0]
-      : undefined;
-    const assignedRoles = await loadRolesForMember(account.memberId);
-    return {
-      userAccountId: account.id,
-      memberId: account.memberId,
-      username: account.username,
-      email: account.recoveryEmail || member?.email || null,
-      fullNameEn: member?.fullNameEn || account.username,
-      fullNameTa: member?.fullNameTa || null,
-      avatarUrl: account.avatarDataUrl || null,
-      preferredLanguage: account.preferredLanguage === 'ta' ? 'ta' : 'en',
-      roles: assignedRoles,
-      authMethod: 'password',
-    };
-  }
-
-  // 2. Verify Firebase ID Token (Google Sign-In) with revocation and project aud/iss checks
   let decoded;
   try {
-    decoded = await verifyFirebaseBearerToken(token);
+    decoded = await verifyGoogleSsoToken(credential);
   } catch {
-    return { error: 'Unauthorized: Invalid authentication token.', status: 401 };
+    return { error: 'Unauthorized: Invalid Google authentication credential.', status: 401 };
   }
 
   let [account] = await db
     .select()
     .from(userAccounts)
-    .where(eq(userAccounts.authUserId, decoded.uid))
+    .where(eq(userAccounts.authUserId, decoded.sub))
     .limit(1);
 
   const ownerEmail = (
@@ -283,8 +215,8 @@ export async function resolveAuthFromToken(token: string): Promise<AuthContext |
     .trim()
     .toLowerCase();
 
-  if (!account && canLinkVerifiedFirebaseEmail(decoded)) {
-    const normalizedEmail = decoded.email!.trim().toLowerCase();
+  if (!account && canLinkVerifiedGoogleEmail(decoded)) {
+    const normalizedEmail = decoded.email.trim().toLowerCase();
     const [matchedByRecovery] = await db
       .select()
       .from(userAccounts)
@@ -292,15 +224,22 @@ export async function resolveAuthFromToken(token: string): Promise<AuthContext |
       .limit(1);
 
     if (matchedByRecovery) {
-      if (matchedByRecovery.authUserId && matchedByRecovery.authUserId !== decoded.uid) {
+      if (
+        matchedByRecovery.authUserId &&
+        matchedByRecovery.authUserId !== decoded.sub &&
+        GOOGLE_SUB_REGEX.test(matchedByRecovery.authUserId)
+      ) {
         return {
           error: 'Account is already linked to a different Google identity.',
           status: 403,
         };
       }
+      const migratedLegacyUid = Boolean(
+        matchedByRecovery.authUserId && !GOOGLE_SUB_REGEX.test(matchedByRecovery.authUserId)
+      );
       const [updated] = await db
         .update(userAccounts)
-        .set({ authUserId: decoded.uid, lastLoginAt: new Date(), updatedAt: new Date() })
+        .set({ authUserId: decoded.sub, lastLoginAt: new Date(), updatedAt: new Date() })
         .where(eq(userAccounts.id, matchedByRecovery.id))
         .returning();
       account = updated;
@@ -312,11 +251,11 @@ export async function resolveAuthFromToken(token: string): Promise<AuthContext |
         entityType: 'user_account',
         entityId: updated.id,
         action: 'sso_account_linked',
-        newValues: { linkedByVerifiedEmail: true },
+        newValues: { linkedByVerifiedEmail: true, migratedLegacyUid },
       });
     } else if (ownerEmail && normalizedEmail === ownerEmail) {
       try {
-        const newId = await provisionInitialOwner(decoded.uid, normalizedEmail, decoded.name);
+        const newId = await provisionInitialOwner(decoded.sub, normalizedEmail, decoded.name);
         const [ownerAccount] = await db
           .select()
           .from(userAccounts)
@@ -344,6 +283,70 @@ export async function resolveAuthFromToken(token: string): Promise<AuthContext |
     return { error: 'Access denied: Account is disabled.', status: 403 };
   }
 
+  await db
+    .update(userAccounts)
+    .set({ lastLoginAt: new Date(), updatedAt: new Date() })
+    .where(eq(userAccounts.id, account.id));
+
+  const member = account.memberId
+    ? (await db.select().from(members).where(eq(members.id, account.memberId)).limit(1))[0]
+    : undefined;
+  const assignedRoles = await loadRolesForMember(account.memberId);
+  const token = signSessionToken(
+    account.id,
+    account.username,
+    60 * 60 * 12,
+    account.tokenVersion ?? 1,
+    'sso'
+  );
+
+  return {
+    token,
+    user: {
+      userAccountId: account.id,
+      memberId: account.memberId,
+      username: account.username,
+      email: account.recoveryEmail || member?.email || decoded.email || null,
+      fullNameEn: member?.fullNameEn || decoded.name || account.username,
+      fullNameTa: member?.fullNameTa || null,
+      avatarUrl: account.avatarDataUrl || null,
+      preferredLanguage: account.preferredLanguage === 'ta' ? 'ta' : 'en',
+      roles: assignedRoles,
+      authMethod: 'sso',
+      authTime: decoded.auth_time,
+    },
+  };
+}
+
+export async function resolveAuthFromToken(
+  token: string
+): Promise<AuthContext | { error: string; status: number }> {
+  await ensureReferenceData();
+
+  if (!token.startsWith('vwcf.')) {
+    return { error: 'Unauthorized: Invalid authentication token.', status: 401 };
+  }
+
+  const payload = verifySessionToken(token);
+  if (!payload) {
+    return { error: 'Unauthorized: Invalid or expired session token.', status: 401 };
+  }
+
+  const [account] = await db
+    .select()
+    .from(userAccounts)
+    .where(eq(userAccounts.id, payload.userId))
+    .limit(1);
+  if (!account) {
+    return { error: 'Unauthorized: Account not found.', status: 401 };
+  }
+  if (account.status !== 'active') {
+    return { error: 'Access denied: Account is disabled.', status: 403 };
+  }
+  if ((account.tokenVersion ?? 1) !== payload.ver) {
+    return { error: 'Unauthorized: Session expired after credential update.', status: 401 };
+  }
+
   const member = account.memberId
     ? (await db.select().from(members).where(eq(members.id, account.memberId)).limit(1))[0]
     : undefined;
@@ -353,14 +356,14 @@ export async function resolveAuthFromToken(token: string): Promise<AuthContext |
     userAccountId: account.id,
     memberId: account.memberId,
     username: account.username,
-    email: account.recoveryEmail || member?.email || decoded.email || null,
-    fullNameEn: member?.fullNameEn || decoded.name || account.username,
+    email: account.recoveryEmail || member?.email || null,
+    fullNameEn: member?.fullNameEn || account.username,
     fullNameTa: member?.fullNameTa || null,
     avatarUrl: account.avatarDataUrl || null,
     preferredLanguage: account.preferredLanguage === 'ta' ? 'ta' : 'en',
     roles: assignedRoles,
-    authMethod: 'sso',
-    authTime: typeof decoded.auth_time === 'number' ? decoded.auth_time : undefined,
+    authMethod: payload.authMethod === 'sso' ? 'sso' : 'password',
+    authTime: payload.iat,
   };
 }
 

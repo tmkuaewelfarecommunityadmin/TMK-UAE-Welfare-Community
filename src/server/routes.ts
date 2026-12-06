@@ -25,10 +25,11 @@ import {
 } from '../db/schema.ts';
 import { recordAudit } from './audit.ts';
 import {
+  authenticateGoogleCredential,
   requireAuth,
   requireRole,
   requireSsoForPrivileged,
-  verifyFirebaseBearerToken,
+  verifyGoogleSsoToken,
   type AuthedRequest,
   type RoleCode,
 } from './auth.ts';
@@ -58,7 +59,7 @@ import {
   getInitialOwnerEmail,
   isPredictableAdminUsername,
 } from './seed.ts';
-import { adminAuth } from '../lib/firebase-admin.ts';
+import { GOOGLE_CLIENT_ID } from '../lib/google-auth.ts';
 import {
   detectBinaryMimeType,
   sanitizeUploadFileName,
@@ -230,7 +231,7 @@ export function createApiRouter(): express.Router {
       const ownerEmail = getInitialOwnerEmail();
       if (!hasValidBootstrapToken && authHeader && authHeader.startsWith('Bearer ') && ownerEmail) {
         try {
-          const decoded = await verifyFirebaseBearerToken(authHeader.slice('Bearer '.length).trim());
+          const decoded = await verifyGoogleSsoToken(authHeader.slice('Bearer '.length).trim());
           hasValidOwnerSso = Boolean(
             decoded.email_verified === true &&
               decoded.email &&
@@ -345,6 +346,43 @@ export function createApiRouter(): express.Router {
     }
   });
 
+  router.get('/auth/google-config', (_req, res) => {
+    return res.json({ googleClientId: GOOGLE_CLIENT_ID });
+  });
+
+  router.post('/auth/google', async (req, res) => {
+    try {
+      const ip = getClientIp(req);
+      if (!(await checkDistributedRateLimit(`google-login:${ip}`, 20, 60_000))) {
+        return res.status(429).json({ error: 'Too many login attempts. Please wait a minute.' });
+      }
+      const credential = String(req.body?.credential || '').trim();
+      if (!credential) {
+        return res.status(400).json({ error: 'Google ID credential is required.' });
+      }
+      const result = await authenticateGoogleCredential(credential);
+      if ('error' in result) {
+        return res.status(result.status).json({ error: result.error });
+      }
+
+      await recordAudit(db, {
+        actorUserId: result.user.userAccountId,
+        actorMemberId: result.user.memberId,
+        actorUsername: result.user.username,
+        actorRoleCodes: result.user.roles,
+        entityType: 'user_account',
+        entityId: result.user.userAccountId,
+        action: 'user_login',
+        newValues: { method: 'sso' },
+      });
+
+      return res.json(result);
+    } catch (error) {
+      console.error('Google authentication failed:', error);
+      return res.status(500).json({ error: 'Google authentication failed. Please try again.' });
+    }
+  });
+
   router.post('/auth/login', async (req, res) => {
     try {
       const ip = getClientIp(req);
@@ -387,7 +425,8 @@ export function createApiRouter(): express.Router {
         account.id,
         account.username,
         60 * 60 * 12,
-        account.tokenVersion ?? 1
+        account.tokenVersion ?? 1,
+        'password'
       );
       const roleRows = account.memberId
         ? await db
@@ -630,10 +669,6 @@ export function createApiRouter(): express.Router {
           recoveryEmail: row.recovery_email ? String(row.recovery_email) : null,
         };
       });
-
-      if (updatedAccount.authUserId) {
-        await adminAuth.revokeRefreshTokens(updatedAccount.authUserId).catch(() => {});
-      }
 
       return res.json({ message: 'Password updated successfully. You may now sign in.' });
     } catch (error: any) {
@@ -891,7 +926,7 @@ export function createApiRouter(): express.Router {
         .from(siteSettings)
         .where(eq(siteSettings.id, 'default'))
         .limit(1);
-      return res.json({ config: config || null });
+      return res.json({ config: config || null, googleClientId: GOOGLE_CLIENT_ID });
     } catch (error) {
       console.error('Fetch site config error:', error);
       return res.status(500).json({ error: 'Failed to load site configuration.' });
@@ -2035,10 +2070,6 @@ export function createApiRouter(): express.Router {
           });
           return created;
         });
-
-        if (status === 'disabled' && result.authUserId) {
-          await adminAuth.revokeRefreshTokens(result.authUserId).catch(() => {});
-        }
 
         return res.json({
           account: {
