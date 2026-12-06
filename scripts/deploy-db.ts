@@ -3,6 +3,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { eq, sql } from 'drizzle-orm';
+import { Pool } from 'pg';
 import { db, pool } from '../src/db/index.ts';
 import { memberRoles, members, roles, userAccounts } from '../src/db/schema.ts';
 import {
@@ -11,6 +12,29 @@ import {
   getInitialOwnerEmail,
   isPredictableAdminUsername,
 } from '../src/server/seed.ts';
+
+function quotePgIdentifier(identifier: string): string {
+  if (!identifier || identifier.includes('\0')) {
+    throw new Error('Invalid PostgreSQL role identifier.');
+  }
+  return `"${identifier.replace(/"/g, '""')}"`;
+}
+
+function formatPgErrorDetails(err: unknown): Record<string, unknown> {
+  const details: Record<string, unknown> = {};
+  let current: unknown = err;
+  for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth++) {
+    const rec = current as Record<string, unknown>;
+    const prefix = depth === 0 ? '' : `cause${depth}_`;
+    if (typeof rec.message === 'string') details[`${prefix}message`] = rec.message;
+    if (typeof rec.code === 'string') details[`${prefix}code`] = rec.code;
+    if (typeof rec.detail === 'string') details[`${prefix}detail`] = rec.detail;
+    if (typeof rec.hint === 'string') details[`${prefix}hint`] = rec.hint;
+    if (typeof rec.severity === 'string') details[`${prefix}severity`] = rec.severity;
+    current = rec.cause;
+  }
+  return details;
+}
 
 function runSchemaPush(): void {
   const localBin = path.resolve(
@@ -29,6 +53,65 @@ function runSchemaPush(): void {
     stdio: 'inherit',
     env: process.env,
   });
+}
+
+async function grantRuntimePrivileges(): Promise<void> {
+  if (process.env.DATABASE_URL) return;
+  const sqlUser = (process.env.SQL_USER || '').trim();
+  const sqlAdminUser = (process.env.SQL_ADMIN_USER || '').trim();
+  const sqlAdminPassword = process.env.SQL_ADMIN_PASSWORD || '';
+  const host = process.env.SQL_HOST;
+  const database = process.env.SQL_DB_NAME;
+
+  if (!sqlUser || !sqlAdminUser || !sqlAdminPassword || sqlUser === sqlAdminUser) {
+    return;
+  }
+
+  const isUnixSocket = Boolean(host && host.startsWith('/'));
+  const ssl =
+    process.env.SQL_SSL === 'true'
+      ? { rejectUnauthorized: process.env.SQL_SSL_REJECT_UNAUTHORIZED === 'true' }
+      : undefined;
+
+  const adminPool = new Pool({
+    host,
+    port: isUnixSocket ? undefined : Number(process.env.SQL_PORT) || 5432,
+    user: sqlAdminUser,
+    password: sqlAdminPassword,
+    database,
+    ssl,
+    max: 2,
+    connectionTimeoutMillis: 15000,
+  });
+
+  const quotedUser = quotePgIdentifier(sqlUser);
+  console.log(`[db:deploy] Ensuring runtime privileges for ${sqlUser} on schema public...`);
+
+  try {
+    try {
+      await adminPool.query(`GRANT USAGE ON SCHEMA public TO ${quotedUser}`);
+    } catch (schemaErr) {
+      // PG 15+ defaults schema public usage to PUBLIC; only superuser/owner can alter schema ACL directly.
+      console.warn(
+        '[db:deploy] Skipping explicit GRANT USAGE ON SCHEMA public:',
+        JSON.stringify(formatPgErrorDetails(schemaErr))
+      );
+    }
+    await adminPool.query(
+      `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${quotedUser}`
+    );
+    await adminPool.query(
+      `GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${quotedUser}`
+    );
+    await adminPool.query(
+      `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${quotedUser}`
+    );
+    await adminPool.query(
+      `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ${quotedUser}`
+    );
+  } finally {
+    await adminPool.end();
+  }
 }
 
 async function verifyDefaultAdmin(): Promise<void> {
@@ -125,6 +208,8 @@ async function main(): Promise<void> {
     runSchemaPush();
   }
 
+  await grantRuntimePrivileges();
+
   console.log('[db:deploy] Seeding reference data and ensuring default admin user...');
   await ensureReferenceData({ forceAdminPasswordReset });
   await verifyDefaultAdmin();
@@ -133,7 +218,7 @@ async function main(): Promise<void> {
 
 main()
   .catch((err) => {
-    console.error('[db:deploy] Failed:', err);
+    console.error('[db:deploy] Failed:', JSON.stringify(formatPgErrorDetails(err)));
     process.exitCode = 1;
   })
   .finally(async () => {

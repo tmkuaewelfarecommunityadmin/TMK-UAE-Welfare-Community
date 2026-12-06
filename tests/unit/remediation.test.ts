@@ -83,6 +83,7 @@ describe('Second-Round Security Remediation & Financial Integrity Checks', () =>
     expect(deployDbSrc).toContain('SEED_ADMIN_USERNAME must be explicitly configured');
     expect(deployDbSrc).toContain('isPredictableAdminUsername');
     expect(deployDbSrc).toContain("const requiredBootstrapRoles = ['admin', 'member'];");
+    expect(deployDbSrc).toContain('grantRuntimePrivileges');
   });
 
   it('enforces production CSP hardening, Sec-Fetch-Site guard, and non-wildcard CORS (SEC-010)', () => {

@@ -392,7 +392,17 @@ export async function ensureReferenceData(options: SeedOptions = {}): Promise<vo
       await ensureDefaultAdminUser(options);
       seeded = true;
     } catch (error) {
-      console.error('Failed to seed reference data:', error);
+      const errObj = error as { message?: string; code?: string; cause?: { message?: string; code?: string; detail?: string } };
+      console.error(
+        'Failed to seed reference data:',
+        JSON.stringify({
+          message: errObj?.message,
+          code: errObj?.code,
+          causeMessage: errObj?.cause?.message,
+          causeCode: errObj?.cause?.code,
+          causeDetail: errObj?.cause?.detail,
+        })
+      );
       throw new Error('Failed to initialize reference data.', { cause: error });
     } finally {
       seedingPromise = null;
