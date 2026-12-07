@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Bell,
   FileCheck2,
   Globe,
   HandHeart,
@@ -68,6 +69,23 @@ export default function App() {
   // Account profile & password modal
   const [accountModalTab, setAccountModalTab] = useState<'profile' | 'password' | null>(null);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+
+  // Committee notifications
+  interface NotificationItem {
+    id: string;
+    type: string;
+    entityId: string;
+    requestNumber: string | null;
+    titleEn: string;
+    titleTa: string;
+    messageEn: string;
+    messageTa: string;
+    isRead: boolean;
+    createdAt: string;
+  }
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [notificationsList, setNotificationsList] = useState<NotificationItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
 
   const t = translations[lang];
   const appTitle =
@@ -140,11 +158,88 @@ export default function App() {
     };
   }, [fetchCurrentProfile]);
 
+  const isCommitteeMember = Boolean(user?.roles.includes('committee_member'));
+
+  const loadNotifications = useCallback(async () => {
+    if (!user || !user.roles.includes('committee_member')) {
+      setNotificationsList([]);
+      setUnreadCount(0);
+      return;
+    }
+    try {
+      const res = await apiFetch<{
+        notifications: NotificationItem[];
+        unreadCount: number;
+      }>('/api/notifications');
+      setNotificationsList(res.notifications || []);
+      setUnreadCount(res.unreadCount ?? 0);
+    } catch {
+      // Ignore transient polling failures
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (!isCommitteeMember) {
+      setNotificationsList([]);
+      setUnreadCount(0);
+      setNotifOpen(false);
+      return;
+    }
+    void loadNotifications();
+    const timer = window.setInterval(() => {
+      void loadNotifications();
+    }, 30_000);
+    const onRefresh = () => void loadNotifications();
+    window.addEventListener('vwcf:assistance-updated', onRefresh);
+    window.addEventListener('focus', onRefresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('vwcf:assistance-updated', onRefresh);
+      window.removeEventListener('focus', onRefresh);
+    };
+  }, [isCommitteeMember, loadNotifications]);
+
+  const handleMarkNotificationRead = async (notif: NotificationItem) => {
+    if (!notif.isRead) {
+      setNotificationsList((prev) =>
+        prev.map((n) => (n.id === notif.id ? { ...n, isRead: true } : n))
+      );
+      setUnreadCount((c) => Math.max(0, c - 1));
+      try {
+        await apiFetch(`/api/notifications/${notif.id}/read`, { method: 'POST' });
+      } catch {
+        void loadNotifications();
+      }
+    }
+    setNotifOpen(false);
+    setActiveTab('assistance');
+  };
+
+  const handleMarkAllRead = async () => {
+    setNotificationsList((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    setUnreadCount(0);
+    try {
+      await apiFetch('/api/notifications/read-all', { method: 'POST' });
+    } catch {
+      void loadNotifications();
+    }
+  };
+
+  useEffect(() => {
+    if (!notifOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNotifOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [notifOpen]);
+
   const handleSignOut = async () => {
     setMemorySessionToken(null);
     window.google?.accounts?.id?.disableAutoSelect?.();
     setUser(null);
     setAuthError(null);
+    setNotifOpen(false);
     setActiveTab('dashboard');
   };
 
@@ -162,8 +257,10 @@ export default function App() {
       { key: 'assistance', label: t.assistance, Icon: HandHeart },
     ];
 
-    if (isAdmin || isCommittee || isTreasurer || isAuditor) {
+    if (isAdmin || isTreasurer || isAuditor) {
       items.push({ key: 'treasury', label: t.treasury, Icon: Landmark });
+    }
+    if (isAdmin || isCommittee || isTreasurer || isAuditor) {
       items.push({ key: 'members', label: t.members, Icon: Users });
     }
     if (isAdmin || isAuditor) {
@@ -304,6 +401,101 @@ export default function App() {
 
               <div className="flex items-center gap-2 shrink-0">
                 <PWAInstallButton label={t.installApp} />
+                {isCommitteeMember && (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !notifOpen;
+                        setNotifOpen(next);
+                        if (next) void loadNotifications();
+                      }}
+                      aria-label={t.notificationsTitle}
+                      title={t.notificationsTitle}
+                      aria-expanded={notifOpen}
+                      className="relative inline-flex h-[38px] w-[38px] items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      <Bell className="h-4 w-4" />
+                      {unreadCount > 0 && (
+                        <span
+                          aria-label={`${unreadCount} unread notifications`}
+                          className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-600 px-1 font-mono text-[10px] font-bold leading-none text-white"
+                        >
+                          {unreadCount > 9 ? '9+' : unreadCount}
+                        </span>
+                      )}
+                    </button>
+
+                    {notifOpen && (
+                      <>
+                        <div
+                          className="fixed inset-0 z-40"
+                          onClick={() => setNotifOpen(false)}
+                          aria-hidden="true"
+                        />
+                        <div
+                          role="dialog"
+                          aria-label={t.notificationsTitle}
+                          className="fixed right-3 top-14 z-50 w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg sm:absolute sm:right-0 sm:top-full sm:mt-2 sm:w-88 dark:border-slate-700 dark:bg-slate-900"
+                        >
+                          <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+                            <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                              {t.notificationsTitle}
+                            </span>
+                            {unreadCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={handleMarkAllRead}
+                                className="text-[11px] font-medium text-emerald-800 hover:underline dark:text-emerald-400"
+                              >
+                                {t.markAllRead}
+                              </button>
+                            )}
+                          </div>
+                          <div className="max-h-80 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800">
+                            {notificationsList.length === 0 ? (
+                              <p className="px-4 py-8 text-center text-xs text-slate-500">
+                                {t.noNotifications}
+                              </p>
+                            ) : (
+                              notificationsList.map((n) => (
+                                <button
+                                  key={n.id}
+                                  type="button"
+                                  onClick={() => void handleMarkNotificationRead(n)}
+                                  className={`flex w-full items-start gap-2.5 px-4 py-3 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60 ${
+                                    !n.isRead ? 'bg-emerald-50/60 dark:bg-emerald-950/30' : ''
+                                  }`}
+                                >
+                                  <span
+                                    className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
+                                      !n.isRead
+                                        ? n.type === 'assistance_rejected'
+                                          ? 'bg-red-600'
+                                          : 'bg-emerald-600'
+                                        : 'bg-transparent'
+                                    }`}
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                                      {lang === 'ta' ? n.titleTa : n.titleEn}
+                                    </div>
+                                    <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                                      {lang === 'ta' ? n.messageTa : n.messageEn}
+                                    </div>
+                                    <div className="mt-1 font-mono text-[10px] tabular-nums text-slate-400">
+                                      {new Date(n.createdAt).toLocaleString()}
+                                    </div>
+                                  </div>
+                                </button>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
                 <button
                   type="button"
                   onClick={() => setLang((l) => (l === 'en' ? 'ta' : 'en'))}
@@ -368,9 +560,19 @@ export default function App() {
             )}
             {activeTab === 'contributions' && <ContributionsView user={user} lang={lang} />}
             {activeTab === 'assistance' && <AssistanceView user={user} lang={lang} />}
-            {activeTab === 'treasury' && <TreasuryView user={user} lang={lang} />}
-            {activeTab === 'members' && <MembersView user={user} lang={lang} />}
-            {activeTab === 'audit' && <AuditView lang={lang} />}
+            {activeTab === 'treasury' &&
+              (user.roles.includes('admin') ||
+                user.roles.includes('treasurer') ||
+                user.roles.includes('auditor')) && <TreasuryView user={user} lang={lang} />}
+            {activeTab === 'members' &&
+              (user.roles.includes('admin') ||
+                user.roles.includes('committee_member') ||
+                user.roles.includes('treasurer') ||
+                user.roles.includes('auditor')) && <MembersView user={user} lang={lang} />}
+            {activeTab === 'audit' &&
+              (user.roles.includes('admin') || user.roles.includes('auditor')) && (
+                <AuditView lang={lang} />
+              )}
             {activeTab === 'landing' && user.roles.includes('admin') && (
               <LandingDesignView
                 user={user}

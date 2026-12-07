@@ -77,6 +77,10 @@ export const AttachmentPreviewModal: React.FC<{
                   referrerPolicy="no-referrer"
                   className="mx-auto max-h-[70vh] rounded-lg border border-slate-200 object-contain dark:border-slate-800"
                 />
+              ) : mimeType.startsWith('audio/') ? (
+                <div className="mx-auto flex max-w-lg flex-col items-center gap-4 rounded-xl border border-slate-200 bg-white p-8 dark:border-slate-800 dark:bg-slate-900">
+                  <audio controls src={blobUrl} className="w-full" />
+                </div>
               ) : (
                 <iframe
                   src={blobUrl}

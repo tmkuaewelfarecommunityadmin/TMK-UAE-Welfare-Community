@@ -89,14 +89,12 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const [pubError, setPubError] = useState<string | null>(null);
   const [pubReceipt, setPubReceipt] = useState<{
     requestNumber: string;
-    trackingToken: string;
     status: string;
   } | null>(null);
-  const [copiedToken, setCopiedToken] = useState(false);
+  const [copiedRequestNumber, setCopiedRequestNumber] = useState(false);
 
   // Public Status Tracker state
   const [trackNumber, setTrackNumber] = useState('');
-  const [trackToken, setTrackToken] = useState('');
   const [trackBusy, setTrackBusy] = useState(false);
   const [trackError, setTrackError] = useState<string | null>(null);
   const [trackResult, setTrackResult] = useState<{
@@ -320,7 +318,6 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     try {
       const res = await apiFetch<{
         requestNumber: string;
-        trackingToken: string;
         status: string;
       }>('/api/public/assistance', {
         method: 'POST',
@@ -342,7 +339,6 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       });
       setPubReceipt(res);
       setTrackNumber(res.requestNumber);
-      setTrackToken(res.trackingToken);
       setPubReqName('');
       setPubReqPhone('');
       setBenNameEn('');
@@ -369,7 +365,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       const res = await apiFetch('/api/public/assistance/track', {
         method: 'POST',
         skipAuth: true,
-        body: JSON.stringify({ requestNumber: trackNumber, trackingToken: trackToken }),
+        body: JSON.stringify({ requestNumber: trackNumber }),
       });
       setTrackResult(res);
     } catch (err: any) {
@@ -804,33 +800,30 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 <p className="mt-1 text-xs text-emerald-900 dark:text-emerald-300">
                   {t.trackingNotice}
                 </p>
-                <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="rounded-lg border border-emerald-200 bg-white p-3 dark:border-emerald-800 dark:bg-slate-900">
-                    <div className="text-xs text-slate-500">Request Number</div>
-                    <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900 dark:text-white">
-                      {pubReceipt.requestNumber}
-                    </div>
-                  </div>
+                <div className="mt-4">
                   <div className="flex min-w-0 items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-white p-3 dark:border-emerald-800 dark:bg-slate-900">
                     <div className="min-w-0">
-                      <div className="text-xs text-slate-500">Private Tracking Token</div>
-                      <div className="mt-0.5 break-all font-mono text-sm font-semibold text-slate-900 dark:text-white">
-                        {pubReceipt.trackingToken}
+                      <div className="text-xs text-slate-500">Request Number</div>
+                      <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900 dark:text-white">
+                        {pubReceipt.requestNumber}
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => {
-                        navigator.clipboard?.writeText(
-                          `${pubReceipt.requestNumber} / ${pubReceipt.trackingToken}`
-                        );
-                        setCopiedToken(true);
-                        setTimeout(() => setCopiedToken(false), 2000);
+                        navigator.clipboard?.writeText(pubReceipt.requestNumber);
+                        setCopiedRequestNumber(true);
+                        setTimeout(() => setCopiedRequestNumber(false), 2000);
                       }}
-                      className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
-                      title="Copy reference"
+                      className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                      title="Copy request number"
+                      aria-label="Copy request number"
                     >
-                      {copiedToken ? <Check className="h-4 w-4 text-emerald-700" /> : <Copy className="h-4 w-4" />}
+                      {copiedRequestNumber ? (
+                        <Check className="h-4 w-4 text-emerald-700" />
+                      ) : (
+                        <Copy className="h-4 w-4" />
+                      )}
                     </button>
                   </div>
                 </div>
@@ -1066,19 +1059,6 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   value={trackNumber}
                   onChange={(e) => setTrackNumber(e.target.value)}
                   placeholder="REQ-202611-XXXXXX"
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm uppercase dark:border-slate-700 dark:bg-slate-950"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Private Tracking Token
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={trackToken}
-                  onChange={(e) => setTrackToken(e.target.value)}
-                  placeholder="TRK-XXXXXXXXXXXXXXXXXXXXXXXX"
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm uppercase dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>

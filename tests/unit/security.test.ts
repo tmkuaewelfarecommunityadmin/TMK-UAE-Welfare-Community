@@ -17,6 +17,7 @@ import {
   validateAttachmentPayload,
   validateAvatarDataUrl,
   validateSlideImageUrl,
+  validateVoiceAttachmentPayload,
 } from '../../src/server/upload.ts';
 
 const ORIGINAL_NODE_ENV = process.env.NODE_ENV;
@@ -203,5 +204,59 @@ describe('security hardening controls', () => {
       socket: { remoteAddress: '10.0.0.1' } as any,
     };
     expect(getTrustedClientIp(req)).toBe('203.0.113.50');
+  });
+
+  it('validates committee voice note audio magic bytes and rejects forged audio payloads', () => {
+    const webmBytes = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x00, 0x00, 0x00]);
+    const oggBytes = Buffer.from('OggS\x00\x02\x00\x00\x00\x00\x00\x00', 'latin1');
+    const wavBytes = Buffer.from('RIFF\x24\x00\x00\x00WAVEfmt ', 'latin1');
+    const mp3Bytes = Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00\x00\x00', 'latin1');
+
+    expect(detectBinaryMimeType(webmBytes)).toBe('audio/webm');
+    expect(detectBinaryMimeType(oggBytes)).toBe('audio/ogg');
+    expect(detectBinaryMimeType(wavBytes)).toBe('audio/wav');
+    expect(detectBinaryMimeType(mp3Bytes)).toBe('audio/mpeg');
+
+    const validWebm = validateVoiceAttachmentPayload({
+      fileName: 'review.webm',
+      mimeType: 'audio/webm;codecs=opus',
+      fileDataBase64: webmBytes.toString('base64'),
+    });
+    expect(validWebm?.mimeType).toBe('audio/webm');
+
+    const validOgg = validateVoiceAttachmentPayload({
+      fileName: 'review.ogg',
+      mimeType: 'audio/ogg',
+      fileDataBase64: oggBytes.toString('base64'),
+    });
+    expect(validOgg?.mimeType).toBe('audio/ogg');
+
+    // Standard attachment uploader must still reject audio files
+    expect(() =>
+      validateAttachmentPayload({
+        fileName: 'review.webm',
+        mimeType: 'audio/webm',
+        fileDataBase64: webmBytes.toString('base64'),
+      })
+    ).toThrow(/PNG, JPG, WEBP, PDF/i);
+
+    // Forged executable disguised as .webm rejected by magic bytes
+    const exeSpoof = Buffer.from('MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00', 'latin1');
+    expect(() =>
+      validateVoiceAttachmentPayload({
+        fileName: 'fake-voice.webm',
+        mimeType: 'audio/webm',
+        fileDataBase64: exeSpoof.toString('base64'),
+      })
+    ).toThrow(/signature/i);
+
+    // Mismatched audio extension rejected
+    expect(() =>
+      validateVoiceAttachmentPayload({
+        fileName: 'voice.wav',
+        mimeType: 'audio/webm',
+        fileDataBase64: webmBytes.toString('base64'),
+      })
+    ).toThrow(/extension/i);
   });
 });

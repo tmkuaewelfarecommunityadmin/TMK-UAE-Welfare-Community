@@ -190,4 +190,34 @@ describe('Second-Round Security Remediation & Financial Integrity Checks', () =>
     expect(routesSrc).not.toMatch(/\.update\(auditLogs\)/);
     expect(auditSrc).toContain('recordAudit');
   });
+
+  it('enforces committee treasury exclusion, member-only dues scope, notifications, request-number tracking, and voice note CSP', () => {
+    const routesSrc = readRepoFile('src/server/routes.ts');
+    const serverSrc = readRepoFile('server.ts');
+    const appSrc = readRepoFile('src/App.tsx');
+    const dashboardSrc = readRepoFile('src/features/dashboard/DashboardView.tsx');
+    const authPortalSrc = readRepoFile('src/features/auth/AuthPortal.tsx');
+
+    // Committee members strictly excluded from treasury endpoints, settlement attachments, and UI
+    expect(routesSrc).toContain("'/treasury/overview',\n    requireAuth,\n    requireRole('admin', 'treasurer', 'auditor')");
+    expect(routesSrc).toContain("if (att.entityType === 'settlement') {\n        isAuthorized = canViewTreasury");
+    expect(appSrc).not.toContain('canViewTreasury = isAdmin || isTreasurer || isAuditor || isCommittee');
+    expect(dashboardSrc).not.toContain("r === 'committee_member'");
+
+    // Notifications & Member details endpoints exist with role and ownership protections
+    expect(routesSrc).toContain("'/notifications'");
+    expect(routesSrc).toContain("'/notifications/:id/read'");
+    expect(routesSrc).toContain("'/members/:id/details'");
+    expect(routesSrc).toContain("eq(notifications.recipientUserId, auth.userAccountId)");
+
+    // Dues generation strictly scoped to 'member' role
+    expect(routesSrc).toContain("eq(roles.code, 'member')");
+
+    // Public assistance uses requestNumber only (no trackingToken leak)
+    expect(authPortalSrc).not.toContain('Private Tracking Token');
+
+    // Voice recording & playback CSP / Permissions-Policy
+    expect(serverSrc).toContain('microphone=(self)');
+    expect(serverSrc).toContain("media-src 'self' blob:");
+  });
 });

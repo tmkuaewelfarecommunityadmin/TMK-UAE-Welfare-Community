@@ -152,7 +152,7 @@ export const attachments = pgTable(
   'attachments',
   {
     id: uuid('id').defaultRandom().primaryKey(),
-    entityType: text('entity_type').notNull(), // 'payment_submission' | 'assistance_request' | 'settlement' | 'payout'
+    entityType: text('entity_type').notNull(), // 'payment_submission' | 'assistance_request' | 'assistance_approval' | 'settlement' | 'payout'
     entityId: uuid('entity_id').notNull(),
     fileName: text('file_name').notNull(),
     mimeType: text('mime_type').notNull(),
@@ -241,6 +241,7 @@ export const assistanceApprovals = pgTable(
       .references(() => members.id, { onDelete: 'restrict' }),
     decision: text('decision').notNull(), // 'approved' | 'rejected'
     comments: text('comments'),
+    voiceAttachmentId: uuid('voice_attachment_id'),
     decidedAt: timestamp('decided_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -419,6 +420,35 @@ export const rateLimitBuckets = pgTable('rate_limit_buckets', {
   hitCount: integer('hit_count').notNull().default(1),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+// 21. Committee Notifications
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    recipientUserId: uuid('recipient_user_id')
+      .notNull()
+      .references(() => userAccounts.id, { onDelete: 'cascade' }),
+    recipientMemberId: uuid('recipient_member_id').references(() => members.id, {
+      onDelete: 'cascade',
+    }),
+    type: text('type').notNull(), // 'assistance_triggered' | 'assistance_approved' | 'assistance_rejected'
+    entityType: text('entity_type').notNull(), // 'assistance_request'
+    entityId: uuid('entity_id').notNull(),
+    requestNumber: text('request_number'),
+    titleEn: text('title_en').notNull(),
+    titleTa: text('title_ta').notNull(),
+    messageEn: text('message_en').notNull(),
+    messageTa: text('message_ta').notNull(),
+    isRead: boolean('is_read').notNull().default(false),
+    readAt: timestamp('read_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('notifications_recipient_created_idx').on(table.recipientUserId, table.createdAt),
+    index('notifications_recipient_unread_idx').on(table.recipientUserId, table.isRead),
+  ]
+);
 
 // Relations
 export const membersRelations = relations(members, ({ one, many }) => ({

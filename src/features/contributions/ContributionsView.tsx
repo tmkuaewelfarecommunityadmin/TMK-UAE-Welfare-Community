@@ -50,6 +50,7 @@ interface MemberOption {
   expectedContributionAmount: string;
   expectedContributionCurrency: 'INR' | 'AED';
   status: string;
+  roles?: string[];
 }
 
 export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> = ({
@@ -62,7 +63,8 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
   const isCommitteeOrAdmin = user.roles.some((r) => r === 'committee_member' || r === 'admin');
   const canActPrivileged = isCommitteeOrAdmin && isSso;
   const canActAdmin = isAdmin && isSso;
-  const canOpenPaymentForm = canActPrivileged || Boolean(user.memberId);
+  const canOpenPaymentForm =
+    canActPrivileged || (Boolean(user.memberId) && user.roles.includes('member'));
   const [subTab, setSubTab] = useState<'payments' | 'dues'>('payments');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [payments, setPayments] = useState<PaymentItem[]>([]);
@@ -125,7 +127,9 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
 
       if (isCommitteeOrAdmin) {
         const memRes = await apiFetch<{ members: MemberOption[] }>('/api/members');
-        setMembersList(memRes.members.filter((m) => m.status === 'active'));
+        setMembersList(
+          memRes.members.filter((m) => m.status === 'active' && m.roles?.includes('member'))
+        );
       }
     } catch (err: any) {
       setError(err.message || 'Failed to load contributions.');

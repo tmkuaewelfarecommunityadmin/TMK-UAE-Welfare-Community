@@ -45,16 +45,16 @@ interface DashboardData {
   amountInHand?: {
     inrTotal: string;
     aedTotal: string;
-    indiaBankInr: string;
-    indiaCashInr: string;
-    uaeCollectionAed: string;
+    indiaBankInr?: string;
+    indiaCashInr?: string;
+    uaeCollectionAed?: string;
   };
   amountReleased?: {
     inrTotal: string;
     aedTotal: string;
     payoutCount: number;
-    operationalExpensesInr: string;
-    otherInflowsInr: string;
+    operationalExpensesInr?: string;
+    otherInflowsInr?: string;
   };
   supportRequests?: {
     received: number;
@@ -95,6 +95,7 @@ interface DashboardData {
     monthlyTrends: MonthlyTrendPoint[];
   };
   ownSummary: {
+    hasMemberRole?: boolean;
     member: {
       memberNumber: string;
       fullNameEn: string;
@@ -167,9 +168,10 @@ export const DashboardView: React.FC<{
   const verifiedSubLabel =
     period === 'all_time' ? t.allTimeVerified : `${activePeriodLabel} ${t.periodVerified}`;
 
-  const isPrivileged = user.roles.some((r) =>
-    ['admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
+  const canViewTreasury = user.roles.some((r) =>
+    ['admin', 'treasurer', 'auditor'].includes(r)
   );
+  const showOwnDues = data?.ownSummary.hasMemberRole !== false;
 
   const inHandInr = data?.amountInHand?.inrTotal ?? data?.balances.inrTotal ?? '0.00';
   const inHandAed = data?.amountInHand?.aedTotal ?? data?.balances.aedTotal ?? '0.00';
@@ -296,7 +298,9 @@ export const DashboardView: React.FC<{
                   {formatMoney(inHandInr, 'INR')}
                 </div>
                 <div className="mt-2 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
-                  {data.amountInHand
+                  {canViewTreasury &&
+                  data.amountInHand?.indiaBankInr !== undefined &&
+                  data.amountInHand?.indiaCashInr !== undefined
                     ? `${t.indiaBankShort}: ${formatMoney(data.amountInHand.indiaBankInr, 'INR')} · ${t.indiaCashShort}: ${formatMoney(data.amountInHand.indiaCashInr, 'INR')}`
                     : `${verifiedSubLabel}: ${formatMoney(inrCollection?.total || '0', 'INR')}`}
                 </div>
@@ -378,10 +382,10 @@ export const DashboardView: React.FC<{
                   </div>
                   <button
                     type="button"
-                    onClick={() => onNavigate(isPrivileged ? 'treasury' : 'contributions')}
+                    onClick={() => onNavigate(canViewTreasury ? 'treasury' : 'contributions')}
                     className="text-xs font-medium text-emerald-800 whitespace-nowrap shrink-0 hover:underline dark:text-emerald-400"
                   >
-                    {isPrivileged ? t.openTreasury : t.contributions} →
+                    {canViewTreasury ? t.openTreasury : t.contributions} →
                   </button>
                 </div>
 
@@ -421,23 +425,27 @@ export const DashboardView: React.FC<{
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between gap-4 px-5 py-3">
-                    <span className="text-slate-600 dark:text-slate-300">
-                      {t.otherInflowsLabel}
-                    </span>
-                    <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
-                      {formatMoney(data.amountReleased?.otherInflowsInr || '0', 'INR')}
-                    </span>
-                  </div>
+                  {canViewTreasury && data.amountReleased?.otherInflowsInr !== undefined && (
+                    <div className="flex items-center justify-between gap-4 px-5 py-3">
+                      <span className="text-slate-600 dark:text-slate-300">
+                        {t.otherInflowsLabel}
+                      </span>
+                      <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                        {formatMoney(data.amountReleased.otherInflowsInr, 'INR')}
+                      </span>
+                    </div>
+                  )}
 
-                  <div className="flex items-center justify-between gap-4 px-5 py-3">
-                    <span className="text-slate-600 dark:text-slate-300">
-                      {t.operationalExpensesLabel}
-                    </span>
-                    <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
-                      {formatMoney(data.amountReleased?.operationalExpensesInr || '0', 'INR')}
-                    </span>
-                  </div>
+                  {canViewTreasury && data.amountReleased?.operationalExpensesInr !== undefined && (
+                    <div className="flex items-center justify-between gap-4 px-5 py-3">
+                      <span className="text-slate-600 dark:text-slate-300">
+                        {t.operationalExpensesLabel}
+                      </span>
+                      <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                        {formatMoney(data.amountReleased.operationalExpensesInr, 'INR')}
+                      </span>
+                    </div>
+                  )}
 
                   <div className="flex items-center justify-between gap-4 px-5 py-3">
                     <span className="text-slate-600 dark:text-slate-300">{t.openDuesLabel}</span>
@@ -448,20 +456,19 @@ export const DashboardView: React.FC<{
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between gap-4 px-5 py-3">
-                    <span className="text-slate-600 dark:text-slate-300">
-                      {t.uaeSettlementsLabel}
-                    </span>
-                    <span className="text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
-                      {data.communitySummary.uaeSettlementSummary?.confirmedCount ?? 0} ·{' '}
-                      {formatMoney(
-                        data.communitySummary.uaeSettlementSummary?.totalNetInr || '0',
-                        'INR'
-                      )}
-                    </span>
-                  </div>
+                  {canViewTreasury && data.communitySummary.uaeSettlementSummary && (
+                    <div className="flex items-center justify-between gap-4 px-5 py-3">
+                      <span className="text-slate-600 dark:text-slate-300">
+                        {t.uaeSettlementsLabel}
+                      </span>
+                      <span className="text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                        {data.communitySummary.uaeSettlementSummary.confirmedCount} ·{' '}
+                        {formatMoney(data.communitySummary.uaeSettlementSummary.totalNetInr, 'INR')}
+                      </span>
+                    </div>
+                  )}
 
-                  {data.communitySummary.uaeSettlementSummary?.latest && (
+                  {canViewTreasury && data.communitySummary.uaeSettlementSummary?.latest && (
                     <div className="flex items-center justify-between gap-4 px-5 py-3">
                       <span className="text-slate-600 dark:text-slate-300">
                         {t.latestSettlementLabel}
@@ -497,88 +504,94 @@ export const DashboardView: React.FC<{
               periodLabel={period === 'yearly' ? year : period === 'monthly' ? month : undefined}
             />
 
-            {/* Own Latest 5 Confirmed Contributions + Recent Dues */}
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-              <section className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-                <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                    {t.latestFiveConfirmed}
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('contributions')}
-                    className="text-xs font-medium text-emerald-800 hover:underline dark:text-emerald-400"
-                  >
-                    {t.submitPayment} →
-                  </button>
-                </div>
-                {data.ownSummary.latestFiveConfirmed.length === 0 ? (
-                  <p className="px-5 py-8 text-center text-xs text-slate-500">{t.noData}</p>
-                ) : (
-                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {data.ownSummary.latestFiveConfirmed.map((p) => (
-                      <div key={p.id} className="flex items-center justify-between px-5 py-3.5">
-                        <div>
-                          <div className="font-mono text-xs font-medium text-slate-900 dark:text-white">
-                            {p.transactionReference}
-                          </div>
-                          <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                            {p.paymentDate} · {p.paymentMethod}
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          <div className="font-mono text-sm font-semibold tabular-nums text-emerald-800 dark:text-emerald-400">
-                            {formatMoney(p.amount, p.currencyCode)}
-                          </div>
-                          <StatusText status="approved" lang={lang} />
-                        </div>
-                      </div>
-                    ))}
+            {/* Own Latest 5 Confirmed Contributions + Recent Dues (Dues scoped to Member role) */}
+            {(showOwnDues || data.ownSummary.latestFiveConfirmed.length > 0) && (
+              <div className={`grid grid-cols-1 gap-6 ${showOwnDues ? 'lg:grid-cols-2' : ''}`}>
+                <section className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+                  <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      {t.latestFiveConfirmed}
+                    </h2>
+                    {showOwnDues && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('contributions')}
+                        className="text-xs font-medium text-emerald-800 hover:underline dark:text-emerald-400"
+                      >
+                        {t.submitPayment} →
+                      </button>
+                    )}
                   </div>
-                )}
-              </section>
-
-              <section className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-                <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                    Your Expected Contribution &amp; Dues
-                  </h2>
-                  {data.ownSummary.member && (
-                    <span className="font-mono text-xs text-slate-500">
-                      {data.ownSummary.member.memberNumber} ·{' '}
-                      {data.ownSummary.member.contributionFrequency}
-                    </span>
+                  {data.ownSummary.latestFiveConfirmed.length === 0 ? (
+                    <p className="px-5 py-8 text-center text-xs text-slate-500">{t.noData}</p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {data.ownSummary.latestFiveConfirmed.map((p) => (
+                        <div key={p.id} className="flex items-center justify-between px-5 py-3.5">
+                          <div>
+                            <div className="font-mono text-xs font-medium text-slate-900 dark:text-white">
+                              {p.transactionReference}
+                            </div>
+                            <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                              {p.paymentDate} · {p.paymentMethod}
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <div className="font-mono text-sm font-semibold tabular-nums text-emerald-800 dark:text-emerald-400">
+                              {formatMoney(p.amount, p.currencyCode)}
+                            </div>
+                            <StatusText status="approved" lang={lang} />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   )}
-                </div>
-                {data.ownSummary.recentDues.length === 0 ? (
-                  <p className="px-5 py-8 text-center text-xs text-slate-500">{t.noData}</p>
-                ) : (
-                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {data.ownSummary.recentDues.map((d) => (
-                      <div key={d.id} className="flex items-center justify-between px-5 py-3.5">
-                        <div>
-                          <div className="font-mono text-xs font-medium text-slate-900 dark:text-white">
-                            {d.periodStart} → {d.periodEnd}
-                          </div>
-                          <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                            Due by {d.dueDate}
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          <div className="font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-white">
-                            {formatMoney(d.dueAmount, d.currencyCode)}
-                          </div>
-                          <StatusText status={d.status} lang={lang} />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-            </div>
+                </section>
 
-            {/* Privileged Account Balances Breakdown */}
-            {data.balances.accounts.length > 0 && (
+                {showOwnDues && (
+                  <section className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+                    <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+                      <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                        Your Expected Contribution &amp; Dues
+                      </h2>
+                      {data.ownSummary.member && (
+                        <span className="font-mono text-xs text-slate-500">
+                          {data.ownSummary.member.memberNumber} ·{' '}
+                          {data.ownSummary.member.contributionFrequency}
+                        </span>
+                      )}
+                    </div>
+                    {data.ownSummary.recentDues.length === 0 ? (
+                      <p className="px-5 py-8 text-center text-xs text-slate-500">{t.noData}</p>
+                    ) : (
+                      <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {data.ownSummary.recentDues.map((d) => (
+                          <div key={d.id} className="flex items-center justify-between px-5 py-3.5">
+                            <div>
+                              <div className="font-mono text-xs font-medium text-slate-900 dark:text-white">
+                                {d.periodStart} → {d.periodEnd}
+                              </div>
+                              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                Due by {d.dueDate}
+                              </div>
+                            </div>
+                            <div className="text-right">
+                              <div className="font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-white">
+                                {formatMoney(d.dueAmount, d.currencyCode)}
+                              </div>
+                              <StatusText status={d.status} lang={lang} />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                )}
+              </div>
+            )}
+
+            {/* Privileged Account Balances Breakdown (Treasury Roles Only) */}
+            {canViewTreasury && data.balances.accounts.length > 0 && (
               <section className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
                 <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-white">

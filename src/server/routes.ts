@@ -17,6 +17,7 @@ import {
   memberRoles,
   members,
   monthlyUaeSettlements,
+  notifications,
   paymentSubmissions,
   roles,
   siteSettings,
@@ -61,11 +62,14 @@ import {
 } from './seed.ts';
 import { GOOGLE_CLIENT_ID } from '../lib/google-auth.ts';
 import {
+  ALLOWED_ATTACHMENT_MIME_TYPES,
+  ALLOWED_VOICE_MIME_TYPES,
   detectBinaryMimeType,
   sanitizeUploadFileName,
   validateAttachmentPayload,
   validateAvatarDataUrl,
   validateSlideImageUrl,
+  validateVoiceAttachmentPayload,
 } from './upload.ts';
 
 const DEFAULT_AED_TO_INR_REPORTING_RATE = 22.5;
@@ -111,6 +115,88 @@ function sanitizeCsvCell(val: unknown): string {
   const s = val == null ? '' : String(val);
   const neutralized = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
   return `"${neutralized.replace(/"/g, '""')}"`;
+}
+
+type DbExecutor = Pick<typeof db, 'select' | 'insert'>;
+
+async function notifyCommitteeMembers(
+  tx: DbExecutor,
+  params: {
+    type: 'assistance_triggered' | 'assistance_approved' | 'assistance_rejected';
+    assistanceRequestId: string;
+    requestNumber: string;
+    beneficiaryNameEn: string;
+    requestedAmount: string;
+    currencyCode: string;
+    requestType: 'normal' | 'emergency';
+  }
+): Promise<void> {
+  const recipients = await tx
+    .select({
+      userId: userAccounts.id,
+      memberId: userAccounts.memberId,
+    })
+    .from(userAccounts)
+    .innerJoin(members, eq(userAccounts.memberId, members.id))
+    .innerJoin(memberRoles, eq(memberRoles.memberId, members.id))
+    .innerJoin(roles, eq(memberRoles.roleId, roles.id))
+    .where(
+      and(
+        eq(roles.code, 'committee_member'),
+        eq(members.status, 'active'),
+        eq(userAccounts.status, 'active')
+      )
+    );
+
+  const uniqueRecipients = new Map<string, string | null>();
+  for (const r of recipients) {
+    if (!uniqueRecipients.has(r.userId)) {
+      uniqueRecipients.set(r.userId, r.memberId);
+    }
+  }
+  if (uniqueRecipients.size === 0) return;
+
+  let titleEn: string;
+  let titleTa: string;
+  let messageEn: string;
+  let messageTa: string;
+
+  if (params.type === 'assistance_triggered') {
+    const isEmerg = params.requestType === 'emergency';
+    titleEn = isEmerg
+      ? `Emergency Assistance Triggered · ${params.requestNumber}`
+      : `New Assistance Request · ${params.requestNumber}`;
+    titleTa = isEmerg
+      ? `அவசர உதவி கோரிக்கை · ${params.requestNumber}`
+      : `புதிய உதவி கோரிக்கை · ${params.requestNumber}`;
+    messageEn = `${params.beneficiaryNameEn} requested ${params.currencyCode} ${params.requestedAmount}. Committee review is open.`;
+    messageTa = `${params.beneficiaryNameEn} — ${params.currencyCode} ${params.requestedAmount} உதவி கோரப்பட்டுள்ளது.`;
+  } else if (params.type === 'assistance_approved') {
+    titleEn = `Assistance Approved · ${params.requestNumber}`;
+    titleTa = `உதவி கோரிக்கை அங்கீகரிக்கப்பட்டது · ${params.requestNumber}`;
+    messageEn = `${params.beneficiaryNameEn} (${params.currencyCode} ${params.requestedAmount}) reached committee approval threshold.`;
+    messageTa = `${params.beneficiaryNameEn} (${params.currencyCode} ${params.requestedAmount}) குழு ஒப்புதலைப் பெற்றது.`;
+  } else {
+    titleEn = `Assistance Rejected · ${params.requestNumber}`;
+    titleTa = `உதவி கோரிக்கை நிராகரிக்கப்பட்டது · ${params.requestNumber}`;
+    messageEn = `${params.beneficiaryNameEn} (${params.currencyCode} ${params.requestedAmount}) was rejected by committee vote.`;
+    messageTa = `${params.beneficiaryNameEn} (${params.currencyCode} ${params.requestedAmount}) குழு வாக்களிப்பால் நிராகரிக்கப்பட்டது.`;
+  }
+
+  await tx.insert(notifications).values(
+    Array.from(uniqueRecipients.entries()).map(([recipientUserId, recipientMemberId]) => ({
+      recipientUserId,
+      recipientMemberId,
+      type: params.type,
+      entityType: 'assistance_request',
+      entityId: params.assistanceRequestId,
+      requestNumber: params.requestNumber,
+      titleEn,
+      titleTa,
+      messageEn,
+      messageTa,
+    }))
+  );
 }
 
 export function createApiRouter(): express.Router {
@@ -916,6 +1002,101 @@ export function createApiRouter(): express.Router {
   });
 
   // ============================================================================
+  // 1B. COMMITTEE NOTIFICATIONS
+  // ============================================================================
+  router.get(
+    '/notifications',
+    requireAuth,
+    requireRole('committee_member'),
+    async (req: AuthedRequest, res) => {
+      try {
+        const auth = req.auth!;
+        const items = await db
+          .select()
+          .from(notifications)
+          .where(eq(notifications.recipientUserId, auth.userAccountId))
+          .orderBy(desc(notifications.createdAt))
+          .limit(50);
+
+        const [unreadRow] = await db
+          .select({ count: sql<number>`COUNT(*)::int` })
+          .from(notifications)
+          .where(
+            and(
+              eq(notifications.recipientUserId, auth.userAccountId),
+              eq(notifications.isRead, false)
+            )
+          );
+
+        return res.json({
+          notifications: items,
+          unreadCount: unreadRow?.count ?? 0,
+        });
+      } catch (error) {
+        console.error('Fetch notifications error:', error);
+        return res.status(500).json({ error: 'Failed to load notifications.' });
+      }
+    }
+  );
+
+  router.post(
+    '/notifications/read-all',
+    requireAuth,
+    requireRole('committee_member'),
+    async (req: AuthedRequest, res) => {
+      try {
+        const auth = req.auth!;
+        await db
+          .update(notifications)
+          .set({ isRead: true, readAt: new Date() })
+          .where(
+            and(
+              eq(notifications.recipientUserId, auth.userAccountId),
+              eq(notifications.isRead, false)
+            )
+          );
+        return res.json({ ok: true });
+      } catch (error) {
+        console.error('Mark all notifications read error:', error);
+        return res.status(500).json({ error: 'Failed to mark notifications as read.' });
+      }
+    }
+  );
+
+  router.post(
+    '/notifications/:id/read',
+    requireAuth,
+    requireRole('committee_member'),
+    async (req: AuthedRequest, res) => {
+      try {
+        const auth = req.auth!;
+        const notificationId = String(req.params.id || '').trim();
+        if (!isValidUuid(notificationId)) {
+          return res.status(400).json({ error: 'Invalid notification ID.' });
+        }
+        const [updated] = await db
+          .update(notifications)
+          .set({ isRead: true, readAt: new Date() })
+          .where(
+            and(
+              eq(notifications.id, notificationId),
+              eq(notifications.recipientUserId, auth.userAccountId)
+            )
+          )
+          .returning({ id: notifications.id });
+
+        if (!updated) {
+          return res.status(404).json({ error: 'Notification not found.' });
+        }
+        return res.json({ ok: true });
+      } catch (error) {
+        console.error('Mark notification read error:', error);
+        return res.status(500).json({ error: 'Failed to mark notification as read.' });
+      }
+    }
+  );
+
+  // ============================================================================
   // 2. PUBLIC SITE CONFIG, ASSISTANCE REQUEST & TRACKER (ZERO DATA LEAK)
   // ============================================================================
   router.get('/public/site-config', async (_req, res) => {
@@ -1163,7 +1344,6 @@ export function createApiRouter(): express.Router {
         attachmentData = validateAttachmentPayload(body.attachment);
       }
 
-      const trackingToken = generateRandomToken('TRK');
       const requestNumber = `REQ-${new Date().toISOString().slice(0, 7).replace('-', '')}-${crypto
         .randomBytes(3)
         .toString('hex')
@@ -1205,7 +1385,7 @@ export function createApiRouter(): express.Router {
             reason: resolvedReasonText,
             requestType,
             status: initialStatus,
-            publicTrackingTokenHash: sha256Hex(trackingToken),
+            publicTrackingTokenHash: null,
           })
           .returning();
 
@@ -1238,6 +1418,16 @@ export function createApiRouter(): express.Router {
           });
         }
 
+        await notifyCommitteeMembers(tx, {
+          type: 'assistance_triggered',
+          assistanceRequestId: created.id,
+          requestNumber,
+          beneficiaryNameEn,
+          requestedAmount: amountNum.toFixed(2),
+          currencyCode,
+          requestType,
+        });
+
         await recordAudit(tx, {
           actorRoleCodes: ['public'],
           entityType: 'assistance_request',
@@ -1257,7 +1447,6 @@ export function createApiRouter(): express.Router {
 
       return res.status(201).json({
         requestNumber: result.requestNumber,
-        trackingToken,
         status: result.status,
       });
     } catch (error: any) {
@@ -1273,9 +1462,8 @@ export function createApiRouter(): express.Router {
         return res.status(429).json({ error: 'Rate limit exceeded. Try again later.' });
       }
       const requestNumber = String(req.body?.requestNumber || '').trim().toUpperCase();
-      const trackingToken = String(req.body?.trackingToken || '').trim().toUpperCase();
-      if (!requestNumber || !trackingToken) {
-        return res.status(400).json({ error: 'Request number and tracking token are required.' });
+      if (!requestNumber || !/^REQ-[A-Z0-9-]{4,30}$/.test(requestNumber)) {
+        return res.status(400).json({ error: 'Valid request number is required.' });
       }
 
       const [found] = await db
@@ -1287,17 +1475,12 @@ export function createApiRouter(): express.Router {
           requestedAmount: assistanceRequests.requestedAmount,
           createdAt: assistanceRequests.createdAt,
           paidAt: assistanceRequests.paidAt,
-          publicTrackingTokenHash: assistanceRequests.publicTrackingTokenHash,
         })
         .from(assistanceRequests)
         .where(eq(assistanceRequests.requestNumber, requestNumber))
         .limit(1);
 
-      if (
-        !found ||
-        !found.publicTrackingTokenHash ||
-        !timingSafeEqualHex(found.publicTrackingTokenHash, sha256Hex(trackingToken))
-      ) {
+      if (!found) {
         return res.status(404).json({ error: 'No matching assistance request found.' });
       }
 
@@ -1468,13 +1651,20 @@ export function createApiRouter(): express.Router {
         })
         .from(contributionDues)
         .where(
-          periodRange
-            ? and(
-                inArray(contributionDues.status, ['unpaid', 'partially_paid']),
-                gte(contributionDues.periodStart, periodRange.startDate),
-                lte(contributionDues.periodStart, periodRange.endDate)
-              )
-            : inArray(contributionDues.status, ['unpaid', 'partially_paid'])
+          and(
+            inArray(contributionDues.status, ['unpaid', 'partially_paid']),
+            sql`EXISTS (
+              SELECT 1 FROM member_roles mr
+              INNER JOIN roles r ON r.id = mr.role_id
+              WHERE mr.member_id = ${contributionDues.memberId} AND r.code = 'member'
+            )`,
+            ...(periodRange
+              ? [
+                  gte(contributionDues.periodStart, periodRange.startDate),
+                  lte(contributionDues.periodStart, periodRange.endDate),
+                ]
+              : [])
+          )
         )
         .groupBy(contributionDues.currencyCode);
 
@@ -1542,22 +1732,24 @@ export function createApiRouter(): express.Router {
             .limit(period === 'all_time' ? 5 : 12)
         : [];
 
-      const ownDues = auth.memberId
-        ? await db
-            .select()
-            .from(contributionDues)
-            .where(
-              periodRange
-                ? and(
-                    eq(contributionDues.memberId, auth.memberId),
-                    gte(contributionDues.periodStart, periodRange.startDate),
-                    lte(contributionDues.periodStart, periodRange.endDate)
-                  )
-                : eq(contributionDues.memberId, auth.memberId)
-            )
-            .orderBy(desc(contributionDues.periodStart))
-            .limit(period === 'all_time' ? 6 : 12)
-        : [];
+      const hasMemberRole = auth.roles.includes('member');
+      const ownDues =
+        auth.memberId && hasMemberRole
+          ? await db
+              .select()
+              .from(contributionDues)
+              .where(
+                periodRange
+                  ? and(
+                      eq(contributionDues.memberId, auth.memberId),
+                      gte(contributionDues.periodStart, periodRange.startDate),
+                      lte(contributionDues.periodStart, periodRange.endDate)
+                    )
+                  : eq(contributionDues.memberId, auth.memberId)
+              )
+              .orderBy(desc(contributionDues.periodStart))
+              .limit(period === 'all_time' ? 6 : 12)
+          : [];
 
       const [ownMember] = auth.memberId
         ? await db.select().from(members).where(eq(members.id, auth.memberId)).limit(1)
@@ -1612,8 +1804,11 @@ export function createApiRouter(): express.Router {
         };
       });
 
-      const isPrivileged = auth.roles.some((r) =>
+      const isStaff = auth.roles.some((r) =>
         ['admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
+      );
+      const canViewTreasury = auth.roles.some((r) =>
+        ['admin', 'treasurer', 'auditor'].includes(r)
       );
 
       const operationalExpensesMinor =
@@ -1627,22 +1822,33 @@ export function createApiRouter(): express.Router {
         balances: {
           inrTotal: fromMinorUnits(totalInrMinor),
           aedTotal: fromMinorUnits(totalAedMinor),
-          accounts: isPrivileged ? accountBalances : [],
+          accounts: canViewTreasury ? accountBalances : [],
         },
-        amountInHand: {
-          inrTotal: fromMinorUnits(currentInrMinor),
-          aedTotal: fromMinorUnits(currentAedMinor),
-          indiaBankInr: findBal(currentAccountBalances, '1010'),
-          indiaCashInr: findBal(currentAccountBalances, '1020'),
-          uaeCollectionAed: findBal(currentAccountBalances, '1030'),
-        },
-        amountReleased: {
-          inrTotal: findBal(accountBalances, '5010'),
-          aedTotal: findBal(accountBalances, '5020'),
-          payoutCount: paidInPeriodRow?.count ?? 0,
-          operationalExpensesInr: fromMinorUnits(operationalExpensesMinor),
-          otherInflowsInr: findBal(accountBalances, '4030'),
-        },
+        amountInHand: canViewTreasury
+          ? {
+              inrTotal: fromMinorUnits(currentInrMinor),
+              aedTotal: fromMinorUnits(currentAedMinor),
+              indiaBankInr: findBal(currentAccountBalances, '1010'),
+              indiaCashInr: findBal(currentAccountBalances, '1020'),
+              uaeCollectionAed: findBal(currentAccountBalances, '1030'),
+            }
+          : {
+              inrTotal: fromMinorUnits(currentInrMinor),
+              aedTotal: fromMinorUnits(currentAedMinor),
+            },
+        amountReleased: canViewTreasury
+          ? {
+              inrTotal: findBal(accountBalances, '5010'),
+              aedTotal: findBal(accountBalances, '5020'),
+              payoutCount: paidInPeriodRow?.count ?? 0,
+              operationalExpensesInr: fromMinorUnits(operationalExpensesMinor),
+              otherInflowsInr: findBal(accountBalances, '4030'),
+            }
+          : {
+              inrTotal: findBal(accountBalances, '5010'),
+              aedTotal: findBal(accountBalances, '5020'),
+              payoutCount: paidInPeriodRow?.count ?? 0,
+            },
         supportRequests: {
           received: supportStatsRow?.received ?? 0,
           pending: supportStatsRow?.pending ?? 0,
@@ -1658,9 +1864,9 @@ export function createApiRouter(): express.Router {
           activeMembers: memberCountsRow?.activeMembers ?? 0,
           totalMembers: memberCountsRow?.totalMembers ?? 0,
           inactiveMembers: memberCountsRow?.inactiveMembers ?? 0,
-          pendingPayments: isPrivileged ? (pendingPaymentsCountRow?.count ?? 0) : undefined,
-          pendingAssistance: isPrivileged ? (pendingAssistanceCountRow?.count ?? 0) : undefined,
-          approvedAwaitingPayout: isPrivileged
+          pendingPayments: isStaff ? (pendingPaymentsCountRow?.count ?? 0) : undefined,
+          pendingAssistance: isStaff ? (pendingAssistanceCountRow?.count ?? 0) : undefined,
+          approvedAwaitingPayout: canViewTreasury
             ? (approvedUnpaidAssistanceRow?.count ?? 0)
             : undefined,
           openDues: {
@@ -1668,17 +1874,20 @@ export function createApiRouter(): express.Router {
             inrTotal: Number(openDuesInrRow?.total ?? 0).toFixed(2),
             aedTotal: Number(openDuesAedRow?.total ?? 0).toFixed(2),
           },
-          uaeSettlementSummary: {
-            confirmedCount: uaeSettlementAgg?.count ?? 0,
-            totalAedSettled: Number(uaeSettlementAgg?.totalAed ?? 0).toFixed(2),
-            totalNetInr: Number(uaeSettlementAgg?.totalNetInr ?? 0).toFixed(2),
-            latest: latestSettlement || null,
-          },
+          uaeSettlementSummary: canViewTreasury
+            ? {
+                confirmedCount: uaeSettlementAgg?.count ?? 0,
+                totalAedSettled: Number(uaeSettlementAgg?.totalAed ?? 0).toFixed(2),
+                totalNetInr: Number(uaeSettlementAgg?.totalNetInr ?? 0).toFixed(2),
+                latest: latestSettlement || null,
+              }
+            : undefined,
           monthlyCollections: periodCollections,
           periodCollections,
           monthlyTrends,
         },
         ownSummary: {
+          hasMemberRole,
           member: ownMember || null,
           latestFiveConfirmed: ownLatestFive,
           recentDues: ownDues,
@@ -1739,6 +1948,148 @@ export function createApiRouter(): express.Router {
       } catch (error) {
         console.error('Fetch members failed:', error);
         return res.status(500).json({ error: 'Failed to fetch members.' });
+      }
+    }
+  );
+
+  router.get(
+    '/members/:id/details',
+    requireAuth,
+    requireRole('admin', 'committee_member', 'treasurer', 'auditor'),
+    async (req: AuthedRequest, res) => {
+      try {
+        const memberId = String(req.params.id || '').trim();
+        if (!isValidUuid(memberId)) {
+          return res.status(400).json({ error: 'Invalid member ID.' });
+        }
+
+        const [member] = await db.select().from(members).where(eq(members.id, memberId)).limit(1);
+        if (!member) {
+          return res.status(404).json({ error: 'Member not found.' });
+        }
+
+        const [account] = await db
+          .select({
+            id: userAccounts.id,
+            memberId: userAccounts.memberId,
+            username: userAccounts.username,
+            recoveryEmail: userAccounts.recoveryEmail,
+            status: userAccounts.status,
+            preferredLanguage: userAccounts.preferredLanguage,
+            hasPassword: sql<boolean>`${userAccounts.passwordHash} IS NOT NULL`,
+            hasGoogleLink: sql<boolean>`${userAccounts.authUserId} IS NOT NULL`,
+            lastLoginAt: userAccounts.lastLoginAt,
+            createdAt: userAccounts.createdAt,
+          })
+          .from(userAccounts)
+          .where(eq(userAccounts.memberId, memberId))
+          .limit(1);
+
+        const roleRows = await db
+          .select({
+            code: roles.code,
+            displayNameEn: roles.displayNameEn,
+            displayNameTa: roles.displayNameTa,
+            assignedAt: memberRoles.assignedAt,
+          })
+          .from(memberRoles)
+          .innerJoin(roles, eq(memberRoles.roleId, roles.id))
+          .where(eq(memberRoles.memberId, memberId));
+
+        const roleCodes = roleRows.map((r) => r.code);
+        const hasMemberRole = roleCodes.includes('member');
+
+        let contributionSummary: {
+          unpaidCount: number;
+          paidCount: number;
+          unpaidInrTotal: string;
+          unpaidAedTotal: string;
+          paidInrTotal: string;
+          paidAedTotal: string;
+          dues: Array<typeof contributionDues.$inferSelect>;
+          recentPayments: Array<{
+            id: string;
+            paymentDate: string;
+            amount: string;
+            currencyCode: string;
+            paymentMethod: string;
+            transactionReference: string;
+            status: string;
+          }>;
+        } | null = null;
+
+        if (hasMemberRole) {
+          const dues = await db
+            .select()
+            .from(contributionDues)
+            .where(eq(contributionDues.memberId, memberId))
+            .orderBy(desc(contributionDues.periodStart))
+            .limit(24);
+
+          const unpaidDues = dues.filter((d) =>
+            ['unpaid', 'partially_paid'].includes(d.status)
+          );
+          const paidDues = dues.filter((d) => d.status === 'paid');
+
+          const unpaidInrMinor = unpaidDues
+            .filter((d) => d.currencyCode === 'INR')
+            .reduce((acc, d) => acc + toMinorUnits(d.dueAmount), 0);
+          const unpaidAedMinor = unpaidDues
+            .filter((d) => d.currencyCode === 'AED')
+            .reduce((acc, d) => acc + toMinorUnits(d.dueAmount), 0);
+
+          const approvedPayments = await db
+            .select({
+              currencyCode: paymentSubmissions.currencyCode,
+              total: sql<string>`COALESCE(SUM(${paymentSubmissions.amount}), 0)`,
+            })
+            .from(paymentSubmissions)
+            .where(
+              and(
+                eq(paymentSubmissions.memberId, memberId),
+                eq(paymentSubmissions.status, 'approved')
+              )
+            )
+            .groupBy(paymentSubmissions.currencyCode);
+
+          const recentPayments = await db
+            .select({
+              id: paymentSubmissions.id,
+              paymentDate: paymentSubmissions.paymentDate,
+              amount: paymentSubmissions.amount,
+              currencyCode: paymentSubmissions.currencyCode,
+              paymentMethod: paymentSubmissions.paymentMethod,
+              transactionReference: paymentSubmissions.transactionReference,
+              status: paymentSubmissions.status,
+            })
+            .from(paymentSubmissions)
+            .where(eq(paymentSubmissions.memberId, memberId))
+            .orderBy(desc(paymentSubmissions.paymentDate), desc(paymentSubmissions.createdAt))
+            .limit(10);
+
+          contributionSummary = {
+            unpaidCount: unpaidDues.length,
+            paidCount: paidDues.length,
+            unpaidInrTotal: fromMinorUnits(unpaidInrMinor),
+            unpaidAedTotal: fromMinorUnits(unpaidAedMinor),
+            paidInrTotal: approvedPayments.find((p) => p.currencyCode === 'INR')?.total ?? '0.00',
+            paidAedTotal: approvedPayments.find((p) => p.currencyCode === 'AED')?.total ?? '0.00',
+            dues,
+            recentPayments,
+          };
+        }
+
+        return res.json({
+          member,
+          userAccount: account || null,
+          roles: roleCodes,
+          roleDetails: roleRows,
+          hasMemberRole,
+          contributionSummary,
+        });
+      } catch (error) {
+        console.error('Fetch member details failed:', error);
+        return res.status(500).json({ error: 'Failed to load member details.' });
       }
     }
   );
@@ -2279,9 +2630,15 @@ export function createApiRouter(): express.Router {
       }
 
       const filterMemberId = isPrivileged ? targetMemberId : auth.memberId;
-      if (!isPrivileged && !filterMemberId) {
+      if (!isPrivileged && (!filterMemberId || !auth.roles.includes('member'))) {
         return res.json({ dues: [] });
       }
+
+      const memberRoleExistsCondition = sql`EXISTS (
+        SELECT 1 FROM member_roles mr
+        INNER JOIN roles r ON r.id = mr.role_id
+        WHERE mr.member_id = ${contributionDues.memberId} AND r.code = 'member'
+      )`;
 
       const rows = await db
         .select({
@@ -2299,7 +2656,11 @@ export function createApiRouter(): express.Router {
         })
         .from(contributionDues)
         .innerJoin(members, eq(contributionDues.memberId, members.id))
-        .where(filterMemberId ? eq(contributionDues.memberId, filterMemberId) : undefined)
+        .where(
+          filterMemberId
+            ? and(eq(contributionDues.memberId, filterMemberId), memberRoleExistsCondition)
+            : memberRoleExistsCondition
+        )
         .orderBy(desc(contributionDues.periodStart), members.memberNumber)
         .limit(200);
 
@@ -2333,7 +2694,16 @@ export function createApiRouter(): express.Router {
         const activeMembers = await db
           .select()
           .from(members)
-          .where(eq(members.status, 'active'));
+          .where(
+            and(
+              eq(members.status, 'active'),
+              sql`EXISTS (
+                SELECT 1 FROM member_roles mr
+                INNER JOIN roles r ON r.id = mr.role_id
+                WHERE mr.member_id = ${members.id} AND r.code = 'member'
+              )`
+            )
+          );
 
         let createdCount = 0;
         await db.transaction(async (tx) => {
@@ -2582,6 +2952,18 @@ export function createApiRouter(): express.Router {
         .limit(1);
       if (!targetMemberRow) {
         return res.status(404).json({ error: 'Target member not found.' });
+      }
+
+      const [memberRoleCheck] = await db
+        .select({ code: roles.code })
+        .from(memberRoles)
+        .innerJoin(roles, eq(memberRoles.roleId, roles.id))
+        .where(and(eq(memberRoles.memberId, targetMemberId), eq(roles.code, 'member')))
+        .limit(1);
+      if (!memberRoleCheck) {
+        return res.status(403).json({
+          error: 'Only users assigned the Member role are eligible for member contribution payments and dues.',
+        });
       }
 
       const amountNum = Number(body.amount);
@@ -3216,6 +3598,9 @@ export function createApiRouter(): express.Router {
       const isPrivileged = auth.roles.some((r) =>
         ['admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
       );
+      const canViewTreasury = auth.roles.some((r) =>
+        ['admin', 'treasurer', 'auditor'].includes(r)
+      );
       const [att] = await db.select().from(attachments).where(eq(attachments.id, attId)).limit(1);
       if (!att) {
         if (!isPrivileged) {
@@ -3224,7 +3609,13 @@ export function createApiRouter(): express.Router {
         return res.status(404).json({ error: 'Attachment not found.' });
       }
 
-      let isAuthorized = isPrivileged || att.uploadedByUserId === auth.userAccountId;
+      let isAuthorized = false;
+      if (att.entityType === 'settlement') {
+        isAuthorized = canViewTreasury || att.uploadedByUserId === auth.userAccountId;
+      } else {
+        isAuthorized = isPrivileged || att.uploadedByUserId === auth.userAccountId;
+      }
+
       if (!isAuthorized && att.entityType === 'payment_submission') {
         const [linkedPay] = await db
           .select({
@@ -3250,6 +3641,20 @@ export function createApiRouter(): express.Router {
         if (linkedReq && linkedReq.requestedByUserId === auth.userAccountId) {
           isAuthorized = true;
         }
+      } else if (!isAuthorized && att.entityType === 'assistance_approval') {
+        const [linkedVote] = await db
+          .select({ requestedByUserId: assistanceRequests.requestedByUserId })
+          .from(assistanceApprovals)
+          .innerJoin(approvalRounds, eq(assistanceApprovals.approvalRoundId, approvalRounds.id))
+          .innerJoin(
+            assistanceRequests,
+            eq(approvalRounds.assistanceRequestId, assistanceRequests.id)
+          )
+          .where(eq(assistanceApprovals.id, att.entityId))
+          .limit(1);
+        if (linkedVote && linkedVote.requestedByUserId === auth.userAccountId) {
+          isAuthorized = true;
+        }
       }
 
       if (!isAuthorized) {
@@ -3259,11 +3664,13 @@ export function createApiRouter(): express.Router {
       const buf = Buffer.from(att.fileDataBase64, 'base64');
       const detectedMime = detectBinaryMimeType(buf);
       const safeMime =
-        detectedMime && ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'].includes(detectedMime)
+        detectedMime &&
+        (ALLOWED_ATTACHMENT_MIME_TYPES.has(detectedMime) || ALLOWED_VOICE_MIME_TYPES.has(detectedMime))
           ? detectedMime
           : 'application/octet-stream';
       const safeName = sanitizeUploadFileName(att.fileName);
-      const disposition = safeMime.startsWith('image/') ? 'inline' : 'attachment';
+      const disposition =
+        safeMime.startsWith('image/') || safeMime.startsWith('audio/') ? 'inline' : 'attachment';
 
       res.setHeader('Content-Type', safeMime);
       res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -3545,7 +3952,7 @@ export function createApiRouter(): express.Router {
           : [];
       const roundIds = rounds.map((r) => r.id);
 
-      const votes =
+      const rawVotes =
         roundIds.length > 0
           ? await db
               .select({
@@ -3553,14 +3960,43 @@ export function createApiRouter(): express.Router {
                 approvalRoundId: assistanceApprovals.approvalRoundId,
                 committeeMemberId: assistanceApprovals.committeeMemberId,
                 memberNameEn: members.fullNameEn,
+                memberNameTa: members.fullNameTa,
                 decision: assistanceApprovals.decision,
                 comments: assistanceApprovals.comments,
+                voiceAttachmentId: assistanceApprovals.voiceAttachmentId,
                 decidedAt: assistanceApprovals.decidedAt,
               })
               .from(assistanceApprovals)
               .innerJoin(members, eq(assistanceApprovals.committeeMemberId, members.id))
               .where(inArray(assistanceApprovals.approvalRoundId, roundIds))
+              .orderBy(asc(assistanceApprovals.decidedAt))
           : [];
+
+      const voiceAttIds = Array.from(
+        new Set(
+          rawVotes.map((v) => v.voiceAttachmentId).filter((id): id is string => Boolean(id))
+        )
+      );
+      const voiceAttRows =
+        voiceAttIds.length > 0
+          ? await db
+              .select({
+                id: attachments.id,
+                fileName: attachments.fileName,
+                mimeType: attachments.mimeType,
+              })
+              .from(attachments)
+              .where(inArray(attachments.id, voiceAttIds))
+          : [];
+      const voiceAttMap = new Map(voiceAttRows.map((a) => [a.id, a]));
+      const votes = rawVotes.map((v) => {
+        const meta = v.voiceAttachmentId ? voiceAttMap.get(v.voiceAttachmentId) : undefined;
+        return {
+          ...v,
+          voiceFileName: meta?.fileName || null,
+          voiceMimeType: meta?.mimeType || null,
+        };
+      });
 
       const eligible =
         roundIds.length > 0
@@ -3769,6 +4205,16 @@ export function createApiRouter(): express.Router {
           });
         }
 
+        await notifyCommitteeMembers(tx, {
+          type: 'assistance_triggered',
+          assistanceRequestId: row.id,
+          requestNumber,
+          beneficiaryNameEn,
+          requestedAmount: row.requestedAmount,
+          currencyCode,
+          requestType,
+        });
+
         await recordAudit(tx, {
           actorUserId: auth.userAccountId,
           actorMemberId: auth.memberId,
@@ -3815,7 +4261,20 @@ export function createApiRouter(): express.Router {
           return res.status(400).json({ error: 'Invalid assistance request ID.' });
         }
         const decision = req.body?.decision === 'rejected' ? 'rejected' : 'approved';
-        const comments = String(req.body?.comments || '').trim() || null;
+        const comments = String(req.body?.comments || '').trim().slice(0, 1000) || null;
+        let voiceAttachment: ReturnType<typeof validateVoiceAttachmentPayload> = null;
+        if (req.body?.voiceAttachment) {
+          try {
+            voiceAttachment = validateVoiceAttachmentPayload(req.body.voiceAttachment);
+          } catch (voiceErr: any) {
+            return res.status(400).json({ error: voiceErr?.message || 'Invalid voice recording.' });
+          }
+        }
+        if (decision === 'rejected' && !comments && !voiceAttachment) {
+          return res.status(400).json({
+            error: 'Please provide a comment or voice recording explaining your rejection.',
+          });
+        }
 
         const outcome = await db.transaction(async (tx) => {
           const lockedReq = await tx.execute(
@@ -3877,12 +4336,29 @@ export function createApiRouter(): express.Router {
             );
           }
 
+          const approvalId = crypto.randomUUID();
+          let voiceAttachmentId: string | null = null;
+          if (voiceAttachment) {
+            const [insertedVoice] = await tx
+              .insert(attachments)
+              .values({
+                entityType: 'assistance_approval',
+                entityId: approvalId,
+                ...voiceAttachment,
+                uploadedByUserId: auth.userAccountId,
+              })
+              .returning({ id: attachments.id });
+            voiceAttachmentId = insertedVoice.id;
+          }
+
           try {
             await tx.insert(assistanceApprovals).values({
+              id: approvalId,
               approvalRoundId: round.id,
               committeeMemberId: auth.memberId!,
               decision,
               comments,
+              voiceAttachmentId,
             });
           } catch (err: any) {
             if (String(err?.code) === '23505') {
@@ -3918,11 +4394,24 @@ export function createApiRouter(): express.Router {
               .update(assistanceRequests)
               .set({
                 status: nextStatus,
-                rejectionReason: nextStatus === 'rejected' ? comments || 'Rejected by committee threshold' : null,
+                rejectionReason:
+                  nextStatus === 'rejected'
+                    ? comments || (voiceAttachmentId ? 'Voice note attached by committee' : 'Rejected by committee threshold')
+                    : null,
                 updatedAt: new Date(),
                 updatedBy: auth.userAccountId,
               })
               .where(eq(assistanceRequests.id, requestId));
+
+            await notifyCommitteeMembers(tx, {
+              type: nextStatus === 'approved' ? 'assistance_approved' : 'assistance_rejected',
+              assistanceRequestId: requestId,
+              requestNumber: String(reqRow.request_number),
+              beneficiaryNameEn: String(reqRow.beneficiary_name_en),
+              requestedAmount: String(reqRow.requested_amount),
+              currencyCode: String(reqRow.currency_code),
+              requestType: reqRow.request_type === 'emergency' ? 'emergency' : 'normal',
+            });
           }
 
           await recordAudit(tx, {
@@ -3939,8 +4428,9 @@ export function createApiRouter(): express.Router {
               rejectedCount,
               requiredApprovals: round.requiredApprovals,
               resultingStatus: nextStatus,
+              hasVoiceRecording: Boolean(voiceAttachmentId),
             },
-            reason: comments,
+            reason: comments || (voiceAttachmentId ? 'Voice recording' : null),
           });
 
           return {
@@ -3948,6 +4438,7 @@ export function createApiRouter(): express.Router {
             approvedCount,
             rejectedCount,
             requiredApprovals: round.requiredApprovals,
+            voiceAttachmentId,
           };
         });
 
@@ -4126,7 +4617,7 @@ export function createApiRouter(): express.Router {
   router.get(
     '/treasury/overview',
     requireAuth,
-    requireRole('admin', 'committee_member', 'treasurer', 'auditor'),
+    requireRole('admin', 'treasurer', 'auditor'),
     async (_req: AuthedRequest, res) => {
       try {
         const balances = await getAccountBalances(db);

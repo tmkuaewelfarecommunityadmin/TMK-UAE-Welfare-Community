@@ -15,6 +15,23 @@ const EXTENSION_TO_ALLOWED_MIMES: Record<string, string> = {
   '.pdf': 'application/pdf',
 };
 
+export const ALLOWED_VOICE_MIME_TYPES = new Set([
+  'audio/webm',
+  'audio/ogg',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/wav',
+]);
+
+const EXTENSION_TO_VOICE_MIMES: Record<string, string> = {
+  '.webm': 'audio/webm',
+  '.ogg': 'audio/ogg',
+  '.mp4': 'audio/mp4',
+  '.m4a': 'audio/mp4',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+};
+
 export const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024; // 2 MB
 export const MAX_AVATAR_BYTES = 1 * 1024 * 1024; // 1 MB
 export const MAX_SLIDE_BYTES = 1536 * 1024; // 1.5 MB
@@ -60,6 +77,38 @@ export function detectBinaryMimeType(buf: Buffer): string | null {
     (buf[5] === 0x31 || buf[5] === 0x32)
   ) {
     return 'application/pdf';
+  }
+
+  // WebM audio/container: EBML header 1A 45 DF A3
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+    return 'audio/webm';
+  }
+
+  // Ogg audio: OggS
+  if (buf.subarray(0, 4).toString('ascii') === 'OggS') {
+    return 'audio/ogg';
+  }
+
+  // WAV audio: RIFF....WAVE
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WAVE'
+  ) {
+    return 'audio/wav';
+  }
+
+  // MP4 / M4A container: ....ftyp
+  if (buf.length >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+    return 'audio/mp4';
+  }
+
+  // MP3 audio: ID3 tag or MPEG frame sync
+  if (
+    buf.subarray(0, 3).toString('ascii') === 'ID3' ||
+    (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0)
+  ) {
+    return 'audio/mpeg';
   }
 
   return null;
@@ -126,6 +175,59 @@ export function validateAttachmentPayload(att: unknown): {
   }
   if (detectedMime !== declaredMime || detectedMime !== expectedMimeForExt) {
     throw new Error('Uploaded file content does not match its declared file type.');
+  }
+
+  return {
+    fileName,
+    mimeType: detectedMime,
+    sizeBytes: buf.length,
+    fileDataBase64: buf.toString('base64'),
+  };
+}
+
+function normalizeDeclaredAudioMime(rawMime: string): string {
+  const base = rawMime.split(';')[0]?.trim().toLowerCase() || '';
+  if (base === 'audio/x-wav') return 'audio/wav';
+  if (base === 'audio/x-m4a' || base === 'audio/m4a') return 'audio/mp4';
+  if (base === 'audio/mp3') return 'audio/mpeg';
+  return base;
+}
+
+export function validateVoiceAttachmentPayload(att: unknown): {
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  fileDataBase64: string;
+} | null {
+  if (!att || typeof att !== 'object') return null;
+  const obj = att as Record<string, unknown>;
+  const fileName = sanitizeUploadFileName(obj.fileName || 'voice-note.webm');
+  const declaredMime = normalizeDeclaredAudioMime(String(obj.mimeType || ''));
+  const rawBase64 = String(obj.fileDataBase64 || '');
+  const cleanBase64 = rawBase64.includes(',') ? rawBase64.split(',')[1] : rawBase64;
+
+  if (!ALLOWED_VOICE_MIME_TYPES.has(declaredMime)) {
+    throw new Error('Unsupported voice recording format. Allowed: WEBM, OGG, MP4/M4A, MP3, WAV.');
+  }
+
+  const ext = path.posix.extname(fileName).toLowerCase();
+  const expectedMimeForExt = EXTENSION_TO_VOICE_MIMES[ext];
+  if (!expectedMimeForExt || expectedMimeForExt !== declaredMime) {
+    throw new Error('Voice file extension does not match its declared audio format.');
+  }
+
+  const buf = decodeStrictBase64(
+    cleanBase64,
+    MAX_ATTACHMENT_BYTES,
+    'Voice recording must be non-empty and under 2 MB.'
+  );
+
+  const detectedMime = detectBinaryMimeType(buf);
+  if (!detectedMime || !ALLOWED_VOICE_MIME_TYPES.has(detectedMime)) {
+    throw new Error('Voice recording file signature does not match a valid audio file.');
+  }
+  if (detectedMime !== declaredMime || detectedMime !== expectedMimeForExt) {
+    throw new Error('Voice recording content does not match its declared audio format.');
   }
 
   return {

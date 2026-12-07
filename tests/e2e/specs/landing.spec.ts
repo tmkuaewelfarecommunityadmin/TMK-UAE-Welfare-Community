@@ -61,13 +61,14 @@ test.describe('Landing Page & Public Workflows Spec', () => {
     await expect(page.getByText(/Human Verification/i)).toHaveCount(0);
   });
 
-  test('request tracker handles invalid lookup tokens cleanly without leaking data', async ({
+  test('request tracker uses request number only without tracking tokens or leaking data', async ({
     page,
   }) => {
     const landing = new LandingDriver(page);
     await landing.goto();
     await landing.openTrackTab();
-    await landing.submitTrackerLookup('REQ-000000-XXXXXX', 'TRK-INVALIDTOKEN0000000000');
+    await expect(page.getByText(/Private Tracking Token/i)).toHaveCount(0);
+    await landing.submitTrackerLookup('REQ-000000-XXXXXX');
 
     await expect(
       page.getByText(/No matching assistance request|Invalid|not found/i)

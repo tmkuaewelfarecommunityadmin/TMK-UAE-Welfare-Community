@@ -297,6 +297,39 @@ test.describe('Security, RBAC, IDOR, Rate Limit, File Validation & Header Spec',
           }).then((r) => r.status),
         ]);
 
+        // 9b. Committee member checks: Treasury strictly forbidden (403), Dashboard omits treasury balances, Notifications accessible (200), Member details accessible (200)
+        const committeeTreasuryStatus = (
+          await fetch('/api/treasury/overview', {
+            headers: { Authorization: `Bearer ${committeeToken}` },
+          })
+        ).status;
+        const committeeDashboardRes = await fetch('/api/dashboard', {
+          headers: { Authorization: `Bearer ${committeeToken}` },
+        });
+        const committeeDashboardBody = await committeeDashboardRes.json();
+        const committeeNotificationsRes = await fetch('/api/notifications', {
+          headers: { Authorization: `Bearer ${committeeToken}` },
+        });
+        const memberNotificationsStatus = (
+          await fetch('/api/notifications', {
+            headers: { Authorization: `Bearer ${memberToken}` },
+          })
+        ).status;
+        const committeeMemberDetailsStatus = otherMemberId
+          ? (
+              await fetch(`/api/members/${otherMemberId}/details`, {
+                headers: { Authorization: `Bearer ${committeeToken}` },
+              })
+            ).status
+          : 200;
+        const memberOtherDetailsStatus = otherMemberId
+          ? (
+              await fetch(`/api/members/${otherMemberId}/details`, {
+                headers: { Authorization: `Bearer ${memberToken}` },
+              })
+            ).status
+          : 403;
+
         // 10. Audit log immutability & logging + error message safety check (no SQL/stack trace)
         const auditViewRes = await fetch('/api/audit?limit=5', {
           headers: { Authorization: `Bearer ${adminToken}` },
@@ -357,6 +390,15 @@ test.describe('Security, RBAC, IDOR, Rate Limit, File Validation & Header Spec',
           recentAuditActions: (auditVerifyJson.logs || []).map((l: any) => l.action),
           missingAttAdminStatus,
           invalidJsonErrText,
+          committeeTreasuryStatus,
+          committeeDashboardStatus: committeeDashboardRes.status,
+          committeeHasAccounts: Boolean(committeeDashboardBody?.balances?.accounts?.length),
+          committeeHasUaeSummary: Boolean(committeeDashboardBody?.communitySummary?.uaeSettlementSummary),
+          committeeHasBankSplit: committeeDashboardBody?.balances?.indiaBankInr !== undefined,
+          committeeNotificationsStatus: committeeNotificationsRes.status,
+          memberNotificationsStatus,
+          committeeMemberDetailsStatus,
+          memberOtherDetailsStatus,
         };
       },
       {
@@ -403,6 +445,15 @@ test.describe('Security, RBAC, IDOR, Rate Limit, File Validation & Header Spec',
     expect(results.recentAuditActions).toContain('audit_logs_viewed');
     expect(results.missingAttAdminStatus).toBe(404);
     expect(results.invalidJsonErrText).not.toMatch(/SELECT |FROM |node_modules|\.ts:\d+/i);
+    expect(results.committeeTreasuryStatus).toBe(403);
+    expect(results.committeeDashboardStatus).toBe(200);
+    expect(results.committeeHasAccounts).toBe(false);
+    expect(results.committeeHasUaeSummary).toBe(false);
+    expect(results.committeeHasBankSplit).toBe(false);
+    expect(results.committeeNotificationsStatus).toBe(200);
+    expect(results.memberNotificationsStatus).toBe(403);
+    expect(results.committeeMemberDetailsStatus).toBe(200);
+    expect(results.memberOtherDetailsStatus).toBe(403);
 
     // Cross-site CSRF / CORS guards (Origin mismatch & Sec-Fetch-Site: cross-site)
     const crossOriginRes = await page.request.post('/api/auth/forgot-password', {
@@ -417,9 +468,9 @@ test.describe('Security, RBAC, IDOR, Rate Limit, File Validation & Header Spec',
     });
     expect(secFetchCrossSiteRes.status()).toBe(403);
 
-    // Stored XSS inert rendering check in React Assistance view (SEC-010)
+    // Stored XSS inert rendering check + Request-Number-Only public submission/tracking check (zero PII)
     const xssPayload = '<img src=x onerror="window.__vwcfXssExecuted=1">';
-    const xssCreateStatus = await page.evaluate(async (payload) => {
+    const pubCreate = await page.evaluate(async (payload) => {
       const res = await fetch('/api/public/assistance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -431,9 +482,21 @@ test.describe('Security, RBAC, IDOR, Rate Limit, File Validation & Header Spec',
           reason: 'Safe plain text rendering verification',
         }),
       });
-      return res.status;
+      return { status: res.status, body: await res.json() };
     }, xssPayload);
-    expect(xssCreateStatus).toBe(201);
+    expect(pubCreate.status).toBe(201);
+    expect(pubCreate.body.requestNumber).toMatch(/^REQ-/);
+    expect(pubCreate.body.trackingToken).toBeUndefined();
+
+    const trackCheck = await page.request.post('/api/public/assistance/track', {
+      headers: { 'Content-Type': 'application/json' },
+      data: { requestNumber: pubCreate.body.requestNumber },
+    });
+    expect(trackCheck.status()).toBe(200);
+    const trackBody = await trackCheck.json();
+    expect(trackBody.requestNumber).toBe(pubCreate.body.requestNumber);
+    expect(trackBody.beneficiaryNameEn).toBeUndefined();
+    expect(trackBody.publicRequesterName).toBeUndefined();
 
     // Sign in and open Assistance tab to confirm React escapes stored XSS as text
     const auth = new AuthDriver(page);

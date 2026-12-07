@@ -8,11 +8,12 @@ import {
   Shield,
   UserCheck,
   UserX,
+  X,
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../../shared/api/client';
 import { SsoRequiredBanner } from '../../shared/components/SsoRequiredBanner';
-import { formatMoney } from '../../shared/components/StatusText';
+import { StatusText, formatMoney } from '../../shared/components/StatusText';
 import type { Language } from '../../shared/i18n/translations';
 import { translations } from '../../shared/i18n/translations';
 import {
@@ -46,6 +47,55 @@ interface MemberRow {
     status: 'active' | 'disabled';
     hasPassword: boolean;
     hasGoogleLink: boolean;
+    lastLoginAt?: string | null;
+  } | null;
+}
+
+interface MemberDetailsResponse {
+  member: MemberRow;
+  userAccount: {
+    id: string;
+    username: string;
+    recoveryEmail: string | null;
+    status: 'active' | 'disabled';
+    preferredLanguage: string;
+    hasPassword: boolean;
+    hasGoogleLink: boolean;
+    lastLoginAt: string | null;
+    createdAt: string;
+  } | null;
+  roles: string[];
+  roleDetails: Array<{
+    code: string;
+    displayNameEn: string;
+    displayNameTa: string;
+  }>;
+  hasMemberRole: boolean;
+  contributionSummary: {
+    unpaidCount: number;
+    paidCount: number;
+    unpaidInrTotal: string;
+    unpaidAedTotal: string;
+    paidInrTotal: string;
+    paidAedTotal: string;
+    dues: Array<{
+      id: string;
+      periodStart: string;
+      periodEnd: string;
+      dueAmount: string;
+      currencyCode: string;
+      dueDate: string;
+      status: string;
+    }>;
+    recentPayments: Array<{
+      id: string;
+      paymentDate: string;
+      amount: string;
+      currencyCode: string;
+      paymentMethod: string;
+      transactionReference: string;
+      status: string;
+    }>;
   } | null;
 }
 
@@ -122,6 +172,12 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
     expiresAt: string;
   } | null>(null);
   const [issuingResetToken, setIssuingResetToken] = useState(false);
+
+  // User details modal
+  const [detailsMember, setDetailsMember] = useState<MemberRow | null>(null);
+  const [detailsData, setDetailsData] = useState<MemberDetailsResponse | null>(null);
+  const [detailsLoading, setDetailsLoading] = useState(false);
+  const [detailsError, setDetailsError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -266,6 +322,21 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
       await load();
     } catch (err: any) {
       setError(err.message || 'Status update failed.');
+    }
+  };
+
+  const openDetailsModal = async (m: MemberRow) => {
+    setDetailsMember(m);
+    setDetailsData(null);
+    setDetailsError(null);
+    setDetailsLoading(true);
+    try {
+      const res = await apiFetch<MemberDetailsResponse>(`/api/members/${m.id}/details`);
+      setDetailsData(res);
+    } catch (err: any) {
+      setDetailsError(err.message || 'Failed to load user details.');
+    } finally {
+      setDetailsLoading(false);
     }
   };
 
@@ -428,9 +499,13 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
                 {filtered.map((m) => (
                   <tr key={m.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td className="px-4 py-3">
-                      <div className="font-medium text-slate-900 dark:text-white">
+                      <button
+                        type="button"
+                        onClick={() => void openDetailsModal(m)}
+                        className="text-left font-medium text-emerald-900 hover:underline dark:text-emerald-400"
+                      >
                         {m.fullNameEn}
-                      </div>
+                      </button>
                       {m.fullNameTa && (
                         <div className="text-[11px] text-slate-500">{m.fullNameTa}</div>
                       )}
@@ -448,12 +523,23 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
                       </div>
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
-                        {formatMoney(m.expectedContributionAmount, m.expectedContributionCurrency)}
-                      </div>
-                      <div className="text-[11px] capitalize text-slate-400">
-                        {m.contributionFrequency}
-                      </div>
+                      {m.roles.includes('member') ? (
+                        <>
+                          <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                            {formatMoney(
+                              m.expectedContributionAmount,
+                              m.expectedContributionCurrency
+                            )}
+                          </div>
+                          <div className="text-[11px] capitalize text-slate-400">
+                            {m.contributionFrequency}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="text-[11px] text-slate-400">
+                          — · {lang === 'ta' ? 'உறுப்பினர் அல்ல' : 'Non-member'}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <div className="font-mono text-[11px] text-slate-800 dark:text-slate-200">
@@ -907,6 +993,285 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Member / User Details Modal */}
+      {detailsMember && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+          onClick={() => setDetailsMember(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.userDetailsTitle}
+        >
+          <div
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                  {detailsMember.fullNameEn}
+                  {detailsMember.fullNameTa ? ` (${detailsMember.fullNameTa})` : ''}
+                </h3>
+                <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-xs text-slate-500">
+                  <span>{detailsMember.memberNumber}</span>
+                  <span>·</span>
+                  <MemberStatusBadge status={detailsMember.status} lang={lang} />
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {canEditMembers && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = detailsMember;
+                      setDetailsMember(null);
+                      openEditModal(target);
+                    }}
+                    className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    {t.edit}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDetailsMember(null)}
+                  aria-label={t.close}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 space-y-5 overflow-y-auto p-6 text-xs">
+              {detailsLoading ? (
+                <p className="py-8 text-center text-slate-500">{t.loading}</p>
+              ) : detailsError ? (
+                <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                  {detailsError}
+                </div>
+              ) : (
+                detailsData && (
+                  <>
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                        <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          Contact &amp; Location
+                        </div>
+                        <dl className="mt-2.5 space-y-1.5">
+                          <div className="flex justify-between gap-2">
+                            <dt className="text-slate-500">{t.phoneNumber}</dt>
+                            <dd className="font-mono text-slate-900 dark:text-white">
+                              {detailsData.member.phoneNumber || '—'}
+                            </dd>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <dt className="text-slate-500">Email</dt>
+                            <dd className="truncate font-mono text-slate-900 dark:text-white">
+                              {detailsData.member.email || '—'}
+                            </dd>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <dt className="text-slate-500">{t.streetLabel}</dt>
+                            <dd className="text-right text-slate-900 dark:text-white">
+                              {(lang === 'ta'
+                                ? detailsData.member.streetTa || detailsData.member.streetEn
+                                : detailsData.member.streetEn) || '—'}
+                            </dd>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <dt className="text-slate-500">{t.villageLabel}</dt>
+                            <dd className="text-right text-slate-900 dark:text-white">
+                              {(lang === 'ta'
+                                ? detailsData.member.locationTa || detailsData.member.locationEn
+                                : detailsData.member.locationEn) || '—'}
+                            </dd>
+                          </div>
+                        </dl>
+                      </div>
+
+                      <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                        <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          Login &amp; Roles
+                        </div>
+                        <dl className="mt-2.5 space-y-1.5">
+                          <div className="flex justify-between gap-2">
+                            <dt className="text-slate-500">{t.username}</dt>
+                            <dd className="font-mono text-slate-900 dark:text-white">
+                              {detailsData.userAccount
+                                ? `@${detailsData.userAccount.username}`
+                                : 'No login account'}
+                            </dd>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <dt className="text-slate-500">Account Status</dt>
+                            <dd className="capitalize text-slate-900 dark:text-white">
+                              {detailsData.userAccount?.status || '—'}
+                            </dd>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <dt className="text-slate-500">Auth Methods</dt>
+                            <dd className="text-right text-slate-900 dark:text-white">
+                              {detailsData.userAccount
+                                ? [
+                                    detailsData.userAccount.hasGoogleLink ? 'Google SSO' : null,
+                                    detailsData.userAccount.hasPassword ? 'Password' : null,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ') || 'Unclaimed'
+                                : '—'}
+                            </dd>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <dt className="text-slate-500">Last Login</dt>
+                            <dd className="font-mono tabular-nums text-slate-900 dark:text-white">
+                              {detailsData.userAccount?.lastLoginAt
+                                ? new Date(detailsData.userAccount.lastLoginAt).toLocaleString()
+                                : 'Never'}
+                            </dd>
+                          </div>
+                          <div className="pt-1">
+                            <dt className="text-slate-500">Roles</dt>
+                            <dd className="mt-1 font-medium text-slate-900 dark:text-white">
+                              {detailsData.roleDetails
+                                .map((r) =>
+                                  lang === 'ta' ? r.displayNameTa : r.displayNameEn
+                                )
+                                .join(' · ') || 'None'}
+                            </dd>
+                          </div>
+                        </dl>
+                      </div>
+                    </div>
+
+                    {!detailsData.hasMemberRole ? (
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
+                        {t.memberRoleRequiredForDues}
+                      </div>
+                    ) : (
+                      detailsData.contributionSummary && (
+                        <div className="space-y-4">
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                            <div className="rounded-xl border border-slate-200 p-3.5 dark:border-slate-800">
+                              <div className="text-[11px] text-slate-500">
+                                {t.expectedContribution}
+                              </div>
+                              <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-white">
+                                {formatMoney(
+                                  detailsData.member.expectedContributionAmount,
+                                  detailsData.member.expectedContributionCurrency
+                                )}
+                              </div>
+                              <div className="text-[11px] capitalize text-slate-400">
+                                {detailsData.member.contributionFrequency}
+                              </div>
+                            </div>
+                            <div className="rounded-xl border border-slate-200 p-3.5 dark:border-slate-800">
+                              <div className="text-[11px] text-slate-500">{t.paidCountLabel}</div>
+                              <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-emerald-800 dark:text-emerald-400">
+                                {detailsData.contributionSummary.paidCount} ·{' '}
+                                {formatMoney(detailsData.contributionSummary.paidInrTotal, 'INR')}
+                              </div>
+                              {Number(detailsData.contributionSummary.paidAedTotal) > 0 && (
+                                <div className="font-mono text-[11px] tabular-nums text-slate-500">
+                                  {formatMoney(detailsData.contributionSummary.paidAedTotal, 'AED')}
+                                </div>
+                              )}
+                            </div>
+                            <div className="rounded-xl border border-slate-200 p-3.5 dark:border-slate-800">
+                              <div className="text-[11px] text-slate-500">
+                                {t.unpaidCountLabel}
+                              </div>
+                              <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-amber-800 dark:text-amber-400">
+                                {detailsData.contributionSummary.unpaidCount} ·{' '}
+                                {formatMoney(
+                                  detailsData.contributionSummary.unpaidInrTotal,
+                                  'INR'
+                                )}
+                              </div>
+                              {Number(detailsData.contributionSummary.unpaidAedTotal) > 0 && (
+                                <div className="font-mono text-[11px] tabular-nums text-slate-500">
+                                  {formatMoney(
+                                    detailsData.contributionSummary.unpaidAedTotal,
+                                    'AED'
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="rounded-xl border border-slate-200 dark:border-slate-800">
+                            <div className="border-b border-slate-200 px-4 py-2.5 font-semibold text-slate-900 dark:border-slate-800 dark:text-white">
+                              Dues &amp; Status ({detailsData.contributionSummary.dues.length})
+                            </div>
+                            {detailsData.contributionSummary.dues.length === 0 ? (
+                              <p className="px-4 py-4 text-center text-slate-500">{t.noData}</p>
+                            ) : (
+                              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                                {detailsData.contributionSummary.dues.slice(0, 8).map((d) => (
+                                  <div
+                                    key={d.id}
+                                    className="flex items-center justify-between px-4 py-2.5"
+                                  >
+                                    <span className="font-mono text-slate-700 dark:text-slate-300">
+                                      {d.periodStart} → {d.periodEnd}
+                                    </span>
+                                    <div className="flex items-center gap-3">
+                                      <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                                        {formatMoney(d.dueAmount, d.currencyCode)}
+                                      </span>
+                                      <StatusText status={d.status} lang={lang} />
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="rounded-xl border border-slate-200 dark:border-slate-800">
+                            <div className="border-b border-slate-200 px-4 py-2.5 font-semibold text-slate-900 dark:border-slate-800 dark:text-white">
+                              {t.recentPaymentsLabel} (
+                              {detailsData.contributionSummary.recentPayments.length})
+                            </div>
+                            {detailsData.contributionSummary.recentPayments.length === 0 ? (
+                              <p className="px-4 py-4 text-center text-slate-500">{t.noData}</p>
+                            ) : (
+                              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                                {detailsData.contributionSummary.recentPayments.map((p) => (
+                                  <div
+                                    key={p.id}
+                                    className="flex items-center justify-between px-4 py-2.5"
+                                  >
+                                    <div>
+                                      <span className="font-mono text-slate-900 dark:text-white">
+                                        {p.transactionReference}
+                                      </span>
+                                      <span className="ml-2 text-slate-500">
+                                        {p.paymentDate} · {p.paymentMethod}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-3">
+                                      <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                                        {formatMoney(p.amount, p.currencyCode)}
+                                      </span>
+                                      <StatusText status={p.status} lang={lang} />
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    )}
+                  </>
+                )
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>
