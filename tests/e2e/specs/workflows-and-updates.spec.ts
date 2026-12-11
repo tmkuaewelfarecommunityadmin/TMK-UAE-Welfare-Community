@@ -447,7 +447,8 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
     // 2. Member Contribution UI with real JPEG, PDF, and PNG receipt uploads
     await auth.signInWithUsername(MEMBER_USER, MEMBER_PASS);
     await auth.expectAuthenticatedDashboard();
-    await page.getByRole('button', { name: 'Contributions' }).click();
+    const gov = new GovernanceDriver(page);
+    await gov.openSidebarTab('Contributions');
 
     await page.getByRole('button', { name: 'Submit Contribution' }).click();
     await page.locator('form input[type="number"]').fill('425');
