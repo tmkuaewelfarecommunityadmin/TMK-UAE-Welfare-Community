@@ -29,6 +29,7 @@ import { StatusText, formatMoney } from '../../shared/components/StatusText';
 import type { Language } from '../../shared/i18n/translations';
 import { translations } from '../../shared/i18n/translations';
 import type { UserSession } from '../dashboard/DashboardView';
+import { VoiceRecorderField, type VoiceAttachmentPayload } from './VoiceRecorderField';
 
 interface AssistanceReason {
   id: string;
@@ -41,6 +42,7 @@ interface AssistanceItem {
   id: string;
   requestNumber: string;
   publicRequesterName: string | null;
+  publicRequesterPhone?: string | null;
   beneficiaryNameEn: string;
   beneficiaryNameTa: string | null;
   familyNameEn: string | null;
@@ -77,7 +79,7 @@ interface AssistanceItem {
       decidedAt: string;
     }>;
   } | null;
-  attachments: Array<{ id: string; fileName: string }>;
+  attachments: Array<{ id: string; fileName: string; mimeType?: string }>;
 }
 
 interface AttachmentPayload {
@@ -160,6 +162,7 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
   const t = translations[lang];
   const isSso = user.authMethod === 'sso';
   const isAdmin = user.roles.includes('admin');
+  const canEditRequests = user.roles.some((r) => r === 'admin' || r === 'committee_member');
   const isPrivileged = user.roles.some((r) => r !== 'member');
   const canManageReasons = isAdmin && isSso;
   const canExecutePayout = user.roles.some((r) => r === 'treasurer' || r === 'admin') && isSso;
@@ -194,6 +197,8 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
     mimeType: string;
     fileDataBase64: string;
   } | null>(null);
+  const [createVoice, setCreateVoice] = useState<VoiceAttachmentPayload | null>(null);
+  const [createVoiceRecording, setCreateVoiceRecording] = useState(false);
   const [creating, setCreating] = useState(false);
 
   // Payout confirmation modal
@@ -204,6 +209,24 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
   const [payoutRef, setPayoutRef] = useState('');
   const [payoutOverrideReason, setPayoutOverrideReason] = useState('');
   const [payoutBusy, setPayoutBusy] = useState(false);
+
+  // Admin / Committee Edit Assistance Request modal
+  const [editTarget, setEditTarget] = useState<AssistanceItem | null>(null);
+  const [editBenEn, setEditBenEn] = useState('');
+  const [editBenTa, setEditBenTa] = useState('');
+  const [editFamilyEn, setEditFamilyEn] = useState('');
+  const [editStreetEn, setEditStreetEn] = useState('');
+  const [editReqName, setEditReqName] = useState('');
+  const [editReqPhone, setEditReqPhone] = useState('');
+  const [editAmount, setEditAmount] = useState('');
+  const [editCurrency, setEditCurrency] = useState<'INR' | 'AED'>('INR');
+  const [editType, setEditType] = useState<'normal' | 'emergency'>('normal');
+  const [editReasonId, setEditReasonId] = useState('');
+  const [editReason, setEditReason] = useState('');
+  const [editVoice, setEditVoice] = useState<VoiceAttachmentPayload | null>(null);
+  const [editVoiceRecording, setEditVoiceRecording] = useState(false);
+  const [removeEditVoiceIds, setRemoveEditVoiceIds] = useState<string[]>([]);
+  const [editBusy, setEditBusy] = useState(false);
 
   // Vote comment / voice modal
   const [voteTarget, setVoteTarget] = useState<{
@@ -317,6 +340,7 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (createVoiceRecording) return;
     setCreating(true);
     setError(null);
     setNotice(null);
@@ -330,10 +354,11 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
           streetEn,
           requestedAmount: Number(amount),
           currencyCode: currency,
-          requestType,
+          requestType: canEditRequests ? requestType : 'normal',
           reasonId,
           reason,
           attachment,
+          voiceAttachment: canEditRequests ? createVoice || undefined : undefined,
         }),
       });
       setShowCreate(false);
@@ -342,9 +367,11 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
       setFamilyNameEn('');
       setStreetEn('');
       setAmount('');
+      setRequestType('normal');
       setReasonId('');
       setReason('');
       setAttachment(null);
+      setCreateVoice(null);
       setNotice(`Assistance request ${res.request.requestNumber} created.`);
       window.dispatchEvent(new CustomEvent('vwcf:assistance-updated'));
       await load();
@@ -632,11 +659,84 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
       setPayoutTarget(null);
       setPayoutRef('');
       setPayoutOverrideReason('');
+      window.dispatchEvent(new CustomEvent('vwcf:payout-updated'));
       await load();
     } catch (err: any) {
       setError(err.message || 'Payout failed.');
     } finally {
       setPayoutBusy(false);
+    }
+  };
+
+  const openEditAssistanceModal = (item: AssistanceItem) => {
+    setEditTarget(item);
+    setEditBenEn(item.beneficiaryNameEn || '');
+    setEditBenTa(item.beneficiaryNameTa || '');
+    setEditFamilyEn(item.familyNameEn || '');
+    setEditStreetEn(item.streetEn || '');
+    setEditReqName(item.publicRequesterName || '');
+    setEditReqPhone(item.publicRequesterPhone || '');
+    setEditAmount(item.requestedAmount || '');
+    setEditCurrency(item.currencyCode || 'INR');
+    setEditType(item.requestType || 'normal');
+    setEditReasonId(item.reasonId || '');
+    setEditVoice(null);
+    setRemoveEditVoiceIds([]);
+    if (item.reasonId && item.reasonNameEn) {
+      if (item.reason.startsWith(`${item.reasonNameEn} — `)) {
+        setEditReason(item.reason.slice(item.reasonNameEn.length + 3));
+      } else if (item.reason === item.reasonNameEn) {
+        setEditReason('');
+      } else {
+        setEditReason(item.reason || '');
+      }
+    } else {
+      setEditReason(item.reason || '');
+    }
+  };
+
+  const handleEditAssistanceSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTarget || editVoiceRecording) return;
+    setEditBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const payload: Record<string, any> = {
+        beneficiaryNameEn: editBenEn,
+        beneficiaryNameTa: editBenTa,
+        familyNameEn: editFamilyEn,
+        streetEn: editStreetEn,
+        publicRequesterName: editReqName,
+        publicRequesterPhone: editReqPhone,
+        requestType: editType,
+        reasonId: editReasonId,
+        reason: editReason,
+      };
+      if (editVoice) {
+        payload.voiceAttachment = editVoice;
+      }
+      if (removeEditVoiceIds.length > 0 && editTarget.status !== 'paid') {
+        payload.removeVoiceAttachmentIds = removeEditVoiceIds;
+      }
+      if (editTarget.status !== 'paid') {
+        payload.requestedAmount = Number(editAmount);
+        payload.currencyCode = editCurrency;
+      }
+      await apiFetch(`/api/assistance/${editTarget.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      setNotice(`Assistance request ${editTarget.requestNumber} updated.`);
+      setEditTarget(null);
+      setEditVoice(null);
+      setRemoveEditVoiceIds([]);
+      window.dispatchEvent(new CustomEvent('vwcf:assistance-updated'));
+      await load();
+    } catch (err: any) {
+      setError(err.message || 'Failed to update assistance request.');
+    } finally {
+      setEditBusy(false);
     }
   };
 
@@ -921,19 +1021,21 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
                 <option value="AED">AED</option>
               </select>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                {t.urgency}
-              </label>
-              <select
-                value={requestType}
-                onChange={(e) => setRequestType(e.target.value as 'normal' | 'emergency')}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
-              >
-                <option value="normal">{t.normalRequest}</option>
-                <option value="emergency">{t.emergencyRequest}</option>
-              </select>
-            </div>
+            {canEditRequests && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {t.urgency}
+                </label>
+                <select
+                  value={requestType}
+                  onChange={(e) => setRequestType(e.target.value as 'normal' | 'emergency')}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                >
+                  <option value="normal">{t.normalRequest}</option>
+                  <option value="emergency">{t.emergencyRequest}</option>
+                </select>
+              </div>
+            )}
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                 {t.reason} *
@@ -980,17 +1082,45 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
               </label>
             </div>
           </div>
+
+          {canEditRequests && (
+            <div className="mt-4">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                {t.requestVoiceNoteLabel}
+              </label>
+              <p className="mb-2 mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                {t.requestVoiceHint}
+              </p>
+              <VoiceRecorderField
+                value={createVoice}
+                onChange={setCreateVoice}
+                onRecordingStateChange={setCreateVoiceRecording}
+                filePrefix="request-voice"
+                labels={{
+                  startRecording: t.startRecording,
+                  stopRecording: t.stopRecording,
+                  rerecordVoice: t.rerecordVoice,
+                  uploadAudioFallback: t.uploadAudioFallback,
+                  microphoneError: t.microphoneError,
+                }}
+              />
+            </div>
+          )}
+
           <div className="mt-4 flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setShowCreate(false)}
+              onClick={() => {
+                setShowCreate(false);
+                setCreateVoice(null);
+              }}
               className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
             >
               {t.cancel}
             </button>
             <button
               type="submit"
-              disabled={creating}
+              disabled={creating || createVoiceRecording}
               className="rounded-lg bg-emerald-800 px-5 py-2 text-xs font-medium text-white hover:bg-emerald-900 disabled:opacity-60"
             >
               {creating ? t.loading : t.submit}
@@ -1021,7 +1151,9 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
                     </span>
                     <span aria-hidden="true">·</span>
                     <span className="capitalize">
-                      {item.requestType === 'emergency' ? 'Emergency (1 approval)' : 'Normal (50%)'}
+                      {item.requestType === 'emergency'
+                        ? `${t.emergencyRequest} (1 approval)`
+                        : `${t.normalRequest} (50%)`}
                     </span>
                     <span aria-hidden="true">·</span>
                     <span>{new Date(item.createdAt).toLocaleDateString()}</span>
@@ -1050,6 +1182,23 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
                       item.reason
                     )}
                   </p>
+                  {item.attachments.some((att) => att.mimeType?.startsWith('audio/')) && (
+                    <div className="mt-3 space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                      <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                        {t.requestVoiceNoteLabel}
+                      </div>
+                      {item.attachments
+                        .filter((att) => att.mimeType?.startsWith('audio/'))
+                        .map((att) => (
+                          <VoiceNotePlayer
+                            key={att.id}
+                            attachmentId={att.id}
+                            fileName={att.fileName}
+                            label={t.voiceNoteAttached}
+                          />
+                        ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="text-right">
@@ -1074,18 +1223,20 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
                     <span>Awaiting committee assignment</span>
                   )}
 
-                  {item.attachments.map((att) => (
-                    <button
-                      key={att.id}
-                      type="button"
-                      onClick={() => setPreviewAtt({ id: att.id, fileName: att.fileName })}
-                      title={att.fileName}
-                      aria-label={att.fileName}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                    >
-                      <Eye className="h-3.5 w-3.5" />
-                    </button>
-                  ))}
+                  {item.attachments
+                    .filter((att) => !att.mimeType?.startsWith('audio/'))
+                    .map((att) => (
+                      <button
+                        key={att.id}
+                        type="button"
+                        onClick={() => setPreviewAtt({ id: att.id, fileName: att.fileName })}
+                        title={att.fileName}
+                        aria-label={att.fileName}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                      </button>
+                    ))}
 
                   {item.status === 'paid' && item.payoutReference && (
                     <span className="font-mono text-emerald-800 dark:text-emerald-400">
@@ -1146,6 +1297,18 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
                       className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-emerald-700"
                     >
                       <Banknote className="h-4 w-4" />
+                    </button>
+                  )}
+
+                  {canEditRequests && isSso && item.status !== 'cancelled' && (
+                    <button
+                      type="button"
+                      onClick={() => openEditAssistanceModal(item)}
+                      title={t.editAssistanceRequest}
+                      aria-label={t.editAssistanceRequest}
+                      className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <Pencil className="h-4 w-4" />
                     </button>
                   )}
                 </div>
@@ -1494,6 +1657,244 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
                 className="rounded-lg bg-emerald-800 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-900 disabled:opacity-60"
               >
                 {payoutBusy ? t.loading : 'Confirm & Post Payout'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {editTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <form
+            onSubmit={handleEditAssistanceSave}
+            className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
+          >
+            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+              {t.editAssistanceRequest} · {editTarget.requestNumber}
+            </h3>
+            {editTarget.status === 'paid' && (
+              <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                {t.amountLockedAfterPayout}
+              </p>
+            )}
+            <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {t.beneficiaryNameEn} *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editBenEn}
+                  onChange={(e) => setEditBenEn(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {t.beneficiaryNameTa}
+                </label>
+                <input
+                  type="text"
+                  value={editBenTa}
+                  onChange={(e) => setEditBenTa(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Family Name
+                </label>
+                <input
+                  type="text"
+                  value={editFamilyEn}
+                  onChange={(e) => setEditFamilyEn(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {t.streetLocation}
+                </label>
+                <input
+                  type="text"
+                  value={editStreetEn}
+                  onChange={(e) => setEditStreetEn(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {t.requesterName}
+                </label>
+                <input
+                  type="text"
+                  value={editReqName}
+                  onChange={(e) => setEditReqName(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {t.requesterPhone}
+                </label>
+                <input
+                  type="text"
+                  value={editReqPhone}
+                  onChange={(e) => setEditReqPhone(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {t.amount} *
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  step="0.01"
+                  required
+                  disabled={editTarget.status === 'paid'}
+                  value={editAmount}
+                  onChange={(e) => setEditAmount(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {t.currency}
+                </label>
+                <select
+                  disabled={editTarget.status === 'paid'}
+                  value={editCurrency}
+                  onChange={(e) => setEditCurrency(e.target.value as 'INR' | 'AED')}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950"
+                >
+                  <option value="INR">INR</option>
+                  <option value="AED">AED</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {t.urgency}
+                </label>
+                <select
+                  value={editType}
+                  onChange={(e) => setEditType(e.target.value as 'normal' | 'emergency')}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                >
+                  <option value="normal">{t.normalRequest}</option>
+                  <option value="emergency">{t.emergencyRequest}</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {t.reason}
+                </label>
+                <select
+                  value={editReasonId}
+                  onChange={(e) => setEditReasonId(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                >
+                  <option value="">{t.selectReason}</option>
+                  {activeReasons.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {lang === 'ta' ? r.nameTa : r.nameEn}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {t.reasonDetails}
+                </label>
+                <textarea
+                  rows={2}
+                  value={editReason}
+                  onChange={(e) => setEditReason(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+
+              <div className="sm:col-span-2 space-y-2.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {t.requestVoiceNoteLabel}
+                </label>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {t.requestVoiceHint}
+                </p>
+
+                {editTarget.attachments.some(
+                  (a) => a.mimeType?.startsWith('audio/') && !removeEditVoiceIds.includes(a.id)
+                ) && (
+                  <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                    <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                      {t.existingVoiceNotes}
+                    </div>
+                    {editTarget.attachments
+                      .filter(
+                        (a) =>
+                          a.mimeType?.startsWith('audio/') && !removeEditVoiceIds.includes(a.id)
+                      )
+                      .map((att) => (
+                        <div key={att.id} className="flex flex-wrap items-center justify-between gap-2">
+                          <VoiceNotePlayer
+                            attachmentId={att.id}
+                            fileName={att.fileName}
+                            label={t.voiceNoteAttached}
+                          />
+                          {editTarget.status !== 'paid' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRemoveEditVoiceIds((prev) =>
+                                  prev.includes(att.id) ? prev : [...prev, att.id]
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-red-200 px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              <span>{t.removeVoiceNote}</span>
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                  </div>
+                )}
+
+                <VoiceRecorderField
+                  value={editVoice}
+                  onChange={setEditVoice}
+                  onRecordingStateChange={setEditVoiceRecording}
+                  filePrefix="request-voice"
+                  labels={{
+                    startRecording: t.startRecording,
+                    stopRecording: t.stopRecording,
+                    rerecordVoice: t.rerecordVoice,
+                    uploadAudioFallback: t.uploadAudioFallback,
+                    microphoneError: t.microphoneError,
+                  }}
+                />
+              </div>
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditTarget(null);
+                  setEditVoice(null);
+                  setRemoveEditVoiceIds([]);
+                }}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
+              >
+                {t.cancel}
+              </button>
+              <button
+                type="submit"
+                disabled={editBusy || editVoiceRecording}
+                className="rounded-lg bg-emerald-800 px-5 py-2 text-xs font-medium text-white hover:bg-emerald-900 disabled:opacity-60"
+              >
+                {editBusy ? t.loading : t.saveChanges}
               </button>
             </div>
           </form>

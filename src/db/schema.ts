@@ -26,7 +26,7 @@ export const members = pgTable('members', {
   streetTa: text('street_ta'),
   locationEn: text('location_en'),
   locationTa: text('location_ta'),
-  contributionFrequency: text('contribution_frequency').notNull().default('monthly'), // 'monthly' | 'yearly'
+  contributionFrequency: text('contribution_frequency').notNull().default('monthly'), // 'monthly' | 'yearly' | 'non_contributor'
   expectedContributionAmount: numeric('expected_contribution_amount', { precision: 14, scale: 2 })
     .notNull()
     .default('0.00'),
@@ -121,6 +121,12 @@ export const paymentSubmissions = pgTable(
       onDelete: 'set null',
     }),
     submittedByUserId: uuid('submitted_by_user_id').references(() => userAccounts.id, {
+      onDelete: 'set null',
+    }),
+    collectedByMemberId: uuid('collected_by_member_id').references(() => members.id, {
+      onDelete: 'set null',
+    }),
+    collectedByUserId: uuid('collected_by_user_id').references(() => userAccounts.id, {
       onDelete: 'set null',
     }),
     paymentDate: text('payment_date').notNull(), // YYYY-MM-DD
@@ -432,8 +438,8 @@ export const notifications = pgTable(
     recipientMemberId: uuid('recipient_member_id').references(() => members.id, {
       onDelete: 'cascade',
     }),
-    type: text('type').notNull(), // 'assistance_triggered' | 'assistance_approved' | 'assistance_rejected'
-    entityType: text('entity_type').notNull(), // 'assistance_request'
+    type: text('type').notNull(), // 'assistance_triggered' | 'assistance_approved' | 'assistance_rejected' | 'assistance_payout_ready' | 'all_payouts_completed' | 'payment_collection_assigned'
+    entityType: text('entity_type').notNull(), // 'assistance_request' | 'assistance_payout' | 'payment_submission'
     entityId: uuid('entity_id').notNull(),
     requestNumber: text('request_number'),
     titleEn: text('title_en').notNull(),
@@ -449,6 +455,33 @@ export const notifications = pgTable(
     index('notifications_recipient_unread_idx').on(table.recipientUserId, table.isRead),
   ]
 );
+
+// 22. Web Push Subscriptions (PWA mobile/desktop push notifications)
+export const pushSubscriptions = pgTable(
+  'push_subscriptions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => userAccounts.id, { onDelete: 'cascade' }),
+    endpoint: text('endpoint').notNull().unique(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    userAgent: text('user_agent'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('push_sub_user_idx').on(table.userId)]
+);
+
+// 23. Singleton Web Push VAPID Keypair fallback (used when VAPID_* env vars are unset)
+export const pushConfig = pgTable('push_config', {
+  id: text('id').primaryKey(), // 'default'
+  publicKey: text('public_key').notNull(),
+  privateKey: text('private_key').notNull(),
+  subject: text('subject').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
 
 // Relations
 export const membersRelations = relations(members, ({ one, many }) => ({

@@ -16,6 +16,10 @@ interface PaymentItem {
   memberNameTa: string | null;
   contributionDueId: string | null;
   submittedByUserId: string | null;
+  collectedByMemberId?: string | null;
+  collectedByMemberNumber?: string | null;
+  collectedByNameEn?: string | null;
+  collectedByNameTa?: string | null;
   paymentDate: string;
   amount: string;
   currencyCode: string;
@@ -47,9 +51,18 @@ interface MemberOption {
   id: string;
   memberNumber: string;
   fullNameEn: string;
+  contributionFrequency?: 'monthly' | 'yearly' | 'non_contributor';
   expectedContributionAmount: string;
   expectedContributionCurrency: 'INR' | 'AED';
   status: string;
+  roles?: string[];
+}
+
+interface RecipientOption {
+  memberId: string;
+  memberNumber: string;
+  fullNameEn: string;
+  fullNameTa: string | null;
   roles?: string[];
 }
 
@@ -71,6 +84,8 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
   const [duplicateCount, setDuplicateCount] = useState<number>(0);
   const [dues, setDues] = useState<DueItem[]>([]);
   const [membersList, setMembersList] = useState<MemberOption[]>([]);
+  const [committeeRecipients, setCommitteeRecipients] = useState<RecipientOption[]>([]);
+  const [allMemberRecipients, setAllMemberRecipients] = useState<RecipientOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -83,6 +98,8 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
   const [formAmount, setFormAmount] = useState('');
   const [formCurrency, setFormCurrency] = useState<'INR' | 'AED'>('INR');
   const [formMethod, setFormMethod] = useState('bank_transfer');
+  const [recipientMode, setRecipientMode] = useState('');
+  const [otherRecipientMemberId, setOtherRecipientMemberId] = useState('');
   const [formRef, setFormRef] = useState('');
   const [formNotes, setFormNotes] = useState('');
   const [formAttachment, setFormAttachment] = useState<{
@@ -97,11 +114,13 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
   const [genMonth, setGenMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [genBusy, setGenBusy] = useState(false);
 
-  // Reject modal, Duplicate removal modal & Preview modal
+  // Reject modal, Duplicate removal modal, Approve-All modal & Preview modal
   const [rejectTarget, setRejectTarget] = useState<PaymentItem | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<PaymentItem | null>(null);
   const [deleteReason, setDeleteReason] = useState('');
+  const [showApproveAllModal, setShowApproveAllModal] = useState(false);
+  const [approvingAll, setApprovingAll] = useState(false);
   const [previewAtt, setPreviewAtt] = useState<{ id: string; fileName: string } | null>(null);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
 
@@ -115,20 +134,34 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
           : statusFilter !== 'all'
             ? `?status=${encodeURIComponent(statusFilter)}`
             : '';
-      const [payRes, dueRes] = await Promise.all([
+      const [payRes, dueRes, recRes] = await Promise.all([
         apiFetch<{ payments: PaymentItem[]; duplicateCount?: number }>(
           `/api/contributions/payments${qs}`
         ),
         apiFetch<{ dues: DueItem[] }>('/api/contributions/dues'),
+        apiFetch<{
+          committeeAndTreasurers: RecipientOption[];
+          allMembers: RecipientOption[];
+        }>('/api/contributions/recipients').catch(() => ({
+          committeeAndTreasurers: [],
+          allMembers: [],
+        })),
       ]);
       setPayments(payRes.payments);
       setDuplicateCount(payRes.duplicateCount ?? 0);
       setDues(dueRes.dues);
+      setCommitteeRecipients(recRes.committeeAndTreasurers || []);
+      setAllMemberRecipients(recRes.allMembers || []);
 
       if (isCommitteeOrAdmin) {
         const memRes = await apiFetch<{ members: MemberOption[] }>('/api/members');
         setMembersList(
-          memRes.members.filter((m) => m.status === 'active' && m.roles?.includes('member'))
+          memRes.members.filter(
+            (m) =>
+              m.status === 'active' &&
+              m.roles?.includes('member') &&
+              m.contributionFrequency !== 'non_contributor'
+          )
         );
       }
     } catch (err: any) {
@@ -162,12 +195,15 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
     setSubmitting(true);
     setError(null);
     setNotice(null);
+    const resolvedRecipientId =
+      recipientMode === '__other__' ? otherRecipientMemberId : recipientMode;
     try {
       await apiFetch('/api/contributions/payments', {
         method: 'POST',
         body: JSON.stringify({
           memberId: canActPrivileged && formMemberId ? formMemberId : undefined,
           contributionDueId: formDueId || undefined,
+          collectedByMemberId: resolvedRecipientId || undefined,
           paymentDate: formDate,
           amount: Number(formAmount),
           currencyCode: formCurrency,
@@ -181,10 +217,13 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
       setShowForm(false);
       setDuplicatePrompt(null);
       setFormAmount('');
+      setRecipientMode('');
+      setOtherRecipientMemberId('');
       setFormRef('');
       setFormNotes('');
       setFormAttachment(null);
-      setNotice('Payment submitted as Pending Verification. Another committee member must approve it.');
+      setNotice('Payment submitted as Pending Verification.');
+      window.dispatchEvent(new CustomEvent('vwcf:contributions-updated'));
       await loadData();
     } catch (err: any) {
       if (err?.code === 'POTENTIAL_DUPLICATE') {
@@ -200,7 +239,33 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
 
   const handleSubmitPayment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (recipientMode === '__other__' && !otherRecipientMemberId) {
+      setError(t.selectOtherMember);
+      return;
+    }
     await submitPaymentRequest(false);
+  };
+
+  const handleApproveAllConfirm = async () => {
+    setApprovingAll(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiFetch<{ approvedCount: number }>(
+        '/api/contributions/payments/approve-all',
+        {
+          method: 'POST',
+          body: JSON.stringify({}),
+        }
+      );
+      setShowApproveAllModal(false);
+      setNotice(`Approved ${res.approvedCount} pending payment submissions and posted to ledger.`);
+      await loadData();
+    } catch (err: any) {
+      setError(err.message || 'Bulk approval failed.');
+    } finally {
+      setApprovingAll(false);
+    }
   };
 
   const handleApprove = async (item: PaymentItem) => {
@@ -312,16 +377,28 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
           </h1>
         </div>
 
-        {canOpenPaymentForm && (
-          <button
-            type="button"
-            onClick={() => setShowForm((v) => !v)}
-            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-emerald-800 px-4 py-2 text-xs font-medium text-white transition hover:bg-emerald-900 whitespace-nowrap"
-          >
-            <Plus className="h-4 w-4" />
-            <span>{canActPrivileged ? t.recordCollection : t.submitPayment}</span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {canActAdmin && payments.some((p) => p.status === 'pending') && (
+            <button
+              type="button"
+              onClick={() => setShowApproveAllModal(true)}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-emerald-800 bg-white px-4 py-2 text-xs font-medium text-emerald-900 transition hover:bg-emerald-50 whitespace-nowrap dark:border-emerald-600 dark:bg-slate-900 dark:text-emerald-300 dark:hover:bg-emerald-950/40"
+            >
+              <Check className="h-4 w-4" />
+              <span>{t.approveAllPending}</span>
+            </button>
+          )}
+          {canOpenPaymentForm && (
+            <button
+              type="button"
+              onClick={() => setShowForm((v) => !v)}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-emerald-800 px-4 py-2 text-xs font-medium text-white transition hover:bg-emerald-900 whitespace-nowrap"
+            >
+              <Plus className="h-4 w-4" />
+              <span>{canActPrivileged ? t.recordCollection : t.submitPayment}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {isCommitteeOrAdmin && !isSso && <SsoRequiredBanner lang={lang} />}
@@ -456,6 +533,61 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
                 <option value="cash">Cash Collected</option>
               </select>
             </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                {t.paidToLabel}
+              </label>
+              <select
+                data-testid="paid-to-select"
+                value={recipientMode}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setRecipientMode(val);
+                  if (val !== '__other__') {
+                    setOtherRecipientMemberId('');
+                  }
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              >
+                <option value="">{t.directBankOnlineLabel}</option>
+                {committeeRecipients.length > 0 && (
+                  <optgroup label={t.committeeAndTreasurersGroup}>
+                    {committeeRecipients.map((r) => (
+                      <option key={r.memberId} value={r.memberId}>
+                        {lang === 'ta' && r.fullNameTa ? r.fullNameTa : r.fullNameEn} ({r.memberNumber}) ·{' '}
+                        {(r.roles || [])
+                          .map((rc) => t.roles[rc as keyof typeof t.roles] || rc)
+                          .join(' / ')}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                <option value="__other__">{t.otherMemberOption}</option>
+              </select>
+            </div>
+
+            {recipientMode === '__other__' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {t.selectOtherMember} *
+                </label>
+                <select
+                  data-testid="other-member-select"
+                  required
+                  value={otherRecipientMemberId}
+                  onChange={(e) => setOtherRecipientMemberId(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                >
+                  <option value="">{t.selectOtherMember}...</option>
+                  {allMemberRecipients.map((r) => (
+                    <option key={r.memberId} value={r.memberId}>
+                      {r.memberNumber} — {lang === 'ta' && r.fullNameTa ? r.fullNameTa : r.fullNameEn}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -660,6 +792,14 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
                       <td className="px-4 py-3 text-slate-600 dark:text-slate-300">
                         <div className="font-mono">{p.paymentDate}</div>
                         <div className="text-[11px] text-slate-500">{p.paymentMethod}</div>
+                        {(p.collectedByNameEn || p.collectedByNameTa) && (
+                          <div className="mt-0.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-400">
+                            {t.givenToPrefix}:{' '}
+                            {lang === 'ta' && p.collectedByNameTa
+                              ? p.collectedByNameTa
+                              : p.collectedByNameEn}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -897,6 +1037,37 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {showApproveAllModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+              {t.confirmApproveAllTitle}
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              {t.confirmApproveAllDesc}
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={approvingAll}
+                onClick={() => setShowApproveAllModal(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
+              >
+                {t.cancel}
+              </button>
+              <button
+                type="button"
+                disabled={approvingAll}
+                onClick={() => void handleApproveAllConfirm()}
+                className="rounded-lg bg-emerald-800 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-900 disabled:opacity-60"
+              >
+                {approvingAll ? t.loading : t.approveAllPending}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

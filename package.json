@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
+    "@types/web-push": "^3.6.4",
     "dotenv": "^17.2.3",
     "drizzle-kit": "^0.31.11",
     "drizzle-orm": "^0.45.4",
@@ -29,7 +30,8 @@
     "pg": "^8.23.1",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
-    "recharts": "^3.11.0"
+    "recharts": "^3.11.0",
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",

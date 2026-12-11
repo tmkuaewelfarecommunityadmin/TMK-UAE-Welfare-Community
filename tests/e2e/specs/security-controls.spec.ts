@@ -161,7 +161,7 @@ test.describe('Security, RBAC, IDOR, Rate Limit, File Validation & Header Spec',
           body: JSON.stringify({
             publicRequesterName: 'Security Test',
             beneficiaryNameEn: 'Beneficiary Test',
-            requestedAmount: 25000,
+            requestedAmount: 25001,
             currencyCode: 'INR',
             reason: 'Test limit',
           }),

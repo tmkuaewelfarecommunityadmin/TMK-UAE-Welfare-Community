@@ -35,7 +35,7 @@ interface MemberRow {
   streetTa: string | null;
   locationEn: string | null;
   locationTa: string | null;
-  contributionFrequency: 'monthly' | 'yearly';
+  contributionFrequency: 'monthly' | 'yearly' | 'non_contributor';
   expectedContributionAmount: string;
   expectedContributionCurrency: 'INR' | 'AED';
   status: 'active' | 'inactive';
@@ -71,6 +71,7 @@ interface MemberDetailsResponse {
     displayNameTa: string;
   }>;
   hasMemberRole: boolean;
+  isNonContributor?: boolean;
   contributionSummary: {
     unpaidCount: number;
     paidCount: number;
@@ -153,7 +154,7 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
   const [mStreetTa, setMStreetTa] = useState('');
   const [mLoc, setMLoc] = useState(DEFAULT_VILLAGE_EN);
   const [mLocTa, setMLocTa] = useState(DEFAULT_VILLAGE_TA);
-  const [mFreq, setMFreq] = useState<'monthly' | 'yearly'>('monthly');
+  const [mFreq, setMFreq] = useState<'monthly' | 'yearly' | 'non_contributor'>('monthly');
   const [mAmt, setMAmt] = useState('500');
   const [mCur, setMCur] = useState<'INR' | 'AED'>('INR');
   const [savingMember, setSavingMember] = useState(false);
@@ -274,6 +275,7 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
       const resolvedLocationTa =
         mVillageMode === 'default' ? DEFAULT_VILLAGE_TA : mLocTa.trim() || null;
 
+      const isNonContrib = mFreq === 'non_contributor';
       const payload = {
         fullNameEn: mNameEn,
         fullNameTa: mNameTa,
@@ -284,7 +286,7 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
         locationEn: resolvedLocationEn,
         locationTa: resolvedLocationTa,
         contributionFrequency: mFreq,
-        expectedContributionAmount: Number(mAmt),
+        expectedContributionAmount: isNonContrib ? 0 : Number(mAmt),
         expectedContributionCurrency: mCur,
       };
       if (editingMember) {
@@ -523,7 +525,15 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
                       </div>
                     </td>
                     <td className="px-4 py-3 text-right">
-                      {m.roles.includes('member') ? (
+                      {!m.roles.includes('member') ? (
+                        <div className="text-[11px] text-slate-400">
+                          — · {lang === 'ta' ? 'உறுப்பினர் அல்ல' : 'Non-member'}
+                        </div>
+                      ) : m.contributionFrequency === 'non_contributor' ? (
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          — · {t.freqNonContributor}
+                        </div>
+                      ) : (
                         <>
                           <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
                             {formatMoney(
@@ -532,13 +542,9 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
                             )}
                           </div>
                           <div className="text-[11px] capitalize text-slate-400">
-                            {m.contributionFrequency}
+                            {m.contributionFrequency === 'yearly' ? t.freqYearly : t.freqMonthly}
                           </div>
                         </>
-                      ) : (
-                        <div className="text-[11px] text-slate-400">
-                          — · {lang === 'ta' ? 'உறுப்பினர் அல்ல' : 'Non-member'}
-                        </div>
                       )}
                     </td>
                     <td className="px-4 py-3">
@@ -785,44 +791,57 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
                 </label>
                 <select
                   value={mFreq}
-                  onChange={(e) => setMFreq(e.target.value as 'monthly' | 'yearly')}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
-                >
-                  <option value="monthly">Monthly</option>
-                  <option value="yearly">Yearly</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Expected Currency
-                </label>
-                <select
-                  value={mCur}
                   onChange={(e) => {
-                    const nextCur = e.target.value as 'INR' | 'AED';
-                    setMCur(nextCur);
-                    setMAmt(nextCur === 'AED' ? '25' : '500');
+                    const nextFreq = e.target.value as 'monthly' | 'yearly' | 'non_contributor';
+                    setMFreq(nextFreq);
+                    if (nextFreq === 'non_contributor') {
+                      setMAmt('0');
+                    } else if (!Number(mAmt)) {
+                      setMAmt(mCur === 'AED' ? '25' : '500');
+                    }
                   }}
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
                 >
-                  <option value="INR">INR</option>
-                  <option value="AED">AED</option>
+                  <option value="monthly">{t.freqMonthly}</option>
+                  <option value="yearly">{t.freqYearly}</option>
+                  <option value="non_contributor">{t.freqNonContributor}</option>
                 </select>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Expected Contribution Amount
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  required
-                  value={mAmt}
-                  onChange={(e) => setMAmt(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
-                />
-              </div>
+              {mFreq !== 'non_contributor' && (
+                <>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Expected Currency
+                    </label>
+                    <select
+                      value={mCur}
+                      onChange={(e) => {
+                        const nextCur = e.target.value as 'INR' | 'AED';
+                        setMCur(nextCur);
+                        setMAmt(nextCur === 'AED' ? '25' : '500');
+                      }}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                    >
+                      <option value="INR">INR</option>
+                      <option value="AED">AED</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Expected Contribution Amount
+                    </label>
+                    <input
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      required
+                      value={mAmt}
+                      onChange={(e) => setMAmt(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                </>
+              )}
             </div>
             <div className="mt-5 flex justify-end gap-2">
               <button
@@ -1150,6 +1169,11 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
                     {!detailsData.hasMemberRole ? (
                       <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
                         {t.memberRoleRequiredForDues}
+                      </div>
+                    ) : detailsData.isNonContributor ||
+                      detailsData.member.contributionFrequency === 'non_contributor' ? (
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
+                        {t.nonContributorNotice}
                       </div>
                     ) : (
                       detailsData.contributionSummary && (

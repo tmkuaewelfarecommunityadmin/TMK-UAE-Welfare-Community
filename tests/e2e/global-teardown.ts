@@ -1,12 +1,15 @@
 import 'dotenv/config';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { eq, inArray, or, sql } from 'drizzle-orm';
 import { db, pool } from '../../src/db/index.ts';
 import {
+  approvalRounds,
   assistanceRequests,
   attachments,
   contributionDues,
   members,
+  notifications,
   paymentSubmissions,
+  pushSubscriptions,
   rateLimitBuckets,
   userAccounts,
 } from '../../src/db/schema.ts';
@@ -33,10 +36,44 @@ export default async function globalTeardown() {
       .where(sql`${members.memberNumber} LIKE ${`E2E-%-${runTag}`}`);
     const testMemberIds = testMembers.map((m) => m.id);
 
+    const testUsers = await db
+      .select({ id: userAccounts.id })
+      .from(userAccounts)
+      .where(sql`${userAccounts.username} LIKE ${`e2e_sec_%_${runTag}`}`);
+    const testUserIds = testUsers.map((u) => u.id);
+
+    if (testUserIds.length > 0) {
+      await db.delete(notifications).where(inArray(notifications.recipientUserId, testUserIds));
+      await db.delete(pushSubscriptions).where(inArray(pushSubscriptions.userId, testUserIds));
+
+      const createdReqs = await db
+        .select({ id: assistanceRequests.id })
+        .from(assistanceRequests)
+        .where(inArray(assistanceRequests.createdBy, testUserIds));
+      const reqIds = createdReqs.map((r) => r.id);
+      if (reqIds.length > 0) {
+        await db
+          .delete(attachments)
+          .where(
+            sql`${attachments.entityType} = 'assistance_request' AND ${inArray(attachments.entityId, reqIds)}`
+          );
+        await db.delete(approvalRounds).where(inArray(approvalRounds.assistanceRequestId, reqIds));
+        await db.delete(assistanceRequests).where(inArray(assistanceRequests.id, reqIds));
+      }
+    }
+
     if (testMemberIds.length > 0) {
       await db
+        .delete(notifications)
+        .where(inArray(notifications.recipientMemberId, testMemberIds));
+      await db
         .delete(paymentSubmissions)
-        .where(inArray(paymentSubmissions.memberId, testMemberIds));
+        .where(
+          or(
+            inArray(paymentSubmissions.memberId, testMemberIds),
+            inArray(paymentSubmissions.collectedByMemberId, testMemberIds)
+          )
+        );
       await db.delete(contributionDues).where(inArray(contributionDues.memberId, testMemberIds));
     }
 

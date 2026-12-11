@@ -24,11 +24,13 @@ async function createDisposableUser(params: {
   key: string;
   fullNameEn: string;
   roleCodes: string[];
+  contributionFrequency?: 'monthly' | 'yearly' | 'non_contributor';
 }) {
   const password = randomStrongPassword();
   const username = `e2e_sec_${params.key}_${params.runTag}`;
   const memberNumber = `E2E-${params.key.toUpperCase()}-${params.runTag}`;
   const email = `${username}@example.invalid`;
+  const freq = params.contributionFrequency || 'monthly';
 
   const roleRows = await db.select().from(roles).where(inArray(roles.code, params.roleCodes));
   const [member] = await db
@@ -37,8 +39,8 @@ async function createDisposableUser(params: {
       memberNumber,
       fullNameEn: params.fullNameEn,
       email,
-      contributionFrequency: 'monthly',
-      expectedContributionAmount: '500.00',
+      contributionFrequency: freq,
+      expectedContributionAmount: freq === 'non_contributor' ? '0.00' : '500.00',
       expectedContributionCurrency: 'INR',
       status: 'active',
     })
@@ -172,6 +174,28 @@ export default async function globalSetup() {
   });
   process.env.E2E_COMMITTEE_USERNAME = comm.username;
   process.env.E2E_COMMITTEE_PASSWORD = comm.password;
+  process.env.E2E_COMMITTEE_MEMBER_ID = comm.memberId;
+
+  const tre = await createDisposableUser({
+    runTag,
+    key: 'tre',
+    fullNameEn: 'E2E Treasurer User',
+    roleCodes: ['treasurer', 'member'],
+  });
+  process.env.E2E_TREASURER_USERNAME = tre.username;
+  process.env.E2E_TREASURER_PASSWORD = tre.password;
+  process.env.E2E_TREASURER_MEMBER_ID = tre.memberId;
+
+  const nonContrib = await createDisposableUser({
+    runTag,
+    key: 'nc',
+    fullNameEn: 'E2E Non Contributor',
+    roleCodes: ['member'],
+    contributionFrequency: 'non_contributor',
+  });
+  process.env.E2E_NON_CONTRIB_USERNAME = nonContrib.username;
+  process.env.E2E_NON_CONTRIB_PASSWORD = nonContrib.password;
+  process.env.E2E_NON_CONTRIB_MEMBER_ID = nonContrib.memberId;
 
   const aud = await createDisposableUser({
     runTag,

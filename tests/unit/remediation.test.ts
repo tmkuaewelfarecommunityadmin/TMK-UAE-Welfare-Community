@@ -220,4 +220,53 @@ describe('Second-Round Security Remediation & Financial Integrity Checks', () =>
     expect(serverSrc).toContain('microphone=(self)');
     expect(serverSrc).toContain("media-src 'self' blob:");
   });
+
+  it('enforces non-contributor exclusions, payment handover notifications, admin edits/bulk-approval, prioritized alerts, and treasurer payout push', () => {
+    const routesSrc = readRepoFile('src/server/routes.ts');
+    const authPortalSrc = readRepoFile('src/features/auth/AuthPortal.tsx');
+    const membersViewSrc = readRepoFile('src/features/members/MembersView.tsx');
+    const contribViewSrc = readRepoFile('src/features/contributions/ContributionsView.tsx');
+    const assistanceViewSrc = readRepoFile('src/features/assistance/AssistanceView.tsx');
+    const appSrc = readRepoFile('src/App.tsx');
+
+    // Non-contributor exclusion from dues and analytics
+    expect(routesSrc).toContain("'non_contributor'");
+    expect(routesSrc).toContain("isNonContributor: isOwnNonContributor");
+    expect(membersViewSrc).toContain("mFreq !== 'non_contributor'");
+
+    // Self-payment recipient directory + collection notification + bulk admin approval
+    expect(routesSrc).toContain("'/contributions/recipients'");
+    expect(routesSrc).toContain("'payment_collection_assigned'");
+    expect(routesSrc).toContain("'/contributions/payments/approve-all'");
+    expect(contribViewSrc).toContain('paid-to-select');
+    expect(contribViewSrc).toContain('other-member-select');
+
+    // Prioritized unread assistance notifications + Web Push endpoints + Treasurer payout alerts
+    expect(routesSrc).toContain("WHEN ${notifications.isRead} = false AND ${notifications.entityType} = 'assistance_request' THEN 0");
+    expect(routesSrc).toContain("'/push/vapid-public-key'");
+    expect(routesSrc).toContain("'/push/subscribe'");
+    expect(routesSrc).toContain("'/push/unsubscribe'");
+    expect(routesSrc).toContain('assistance_payout_ready');
+    expect(routesSrc).toContain('all_payouts_completed');
+    expect(appSrc).toContain("r === 'treasurer'");
+    expect(fs.existsSync(path.resolve(process.cwd(), 'public/sw-push.js'))).toBe(true);
+
+    // Admin & committee member edit assistance request endpoint + modal
+    expect(routesSrc).toContain("'/assistance/:id',\n    requireAuth,\n    requireRole('admin', 'committee_member'),\n    requireSsoForPrivileged");
+    expect(assistanceViewSrc).toContain('openEditAssistanceModal');
+    expect(assistanceViewSrc).toContain("canEditRequests && isSso && item.status !== 'cancelled'");
+    expect(assistanceViewSrc).toContain('VoiceRecorderField');
+
+    // Admin or committee member urgent request selection + voice explanation attachment
+    expect(routesSrc).toContain("isAdminOrCommittee && body.requestType === 'emergency' ? 'emergency' : 'normal'");
+    expect(routesSrc).toContain('Only administrators or committee members can attach voice explanations to assistance requests.');
+
+    // Public assistance forces normal request type and enforces <= admin-defined limit
+    expect(routesSrc).toContain("const requestType = 'normal' as const;");
+    expect(routesSrc).toContain('if (amountNum > maxPublicAssistanceInr)');
+    expect(authPortalSrc).toContain('parsedAmount > maxPublicAssistanceInr');
+
+    // Public assistance dedicated confirmation state hides form cleanly
+    expect(authPortalSrc).toContain('public-assistance-confirmation');
+  });
 });

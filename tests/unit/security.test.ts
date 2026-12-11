@@ -10,6 +10,7 @@ import {
   getTrustedClientIp,
   validateSafeOutboundWebhookUrl,
 } from '../../src/server/rateLimit.ts';
+import { validatePushSubscriptionPayload } from '../../src/server/push.ts';
 import {
   detectBinaryMimeType,
   MAX_ATTACHMENT_BYTES,
@@ -258,5 +259,35 @@ describe('security hardening controls', () => {
         fileDataBase64: webmBytes.toString('base64'),
       })
     ).toThrow(/extension/i);
+  });
+
+  it('validates Web Push subscription endpoints and encryption keys safely', () => {
+    const valid = validatePushSubscriptionPayload({
+      endpoint: 'https://fcm.googleapis.com/fcm/send/sample-token-123',
+      keys: {
+        p256dh: 'BOr7fSamplePublicKeyBase64UrlEncodedString123456',
+        auth: 'SampleAuthSecretBase64Url1234',
+      },
+    });
+    expect(valid).toEqual({
+      endpoint: 'https://fcm.googleapis.com/fcm/send/sample-token-123',
+      p256dh: 'BOr7fSamplePublicKeyBase64UrlEncodedString123456',
+      auth: 'SampleAuthSecretBase64Url1234',
+    });
+
+    // Rejects HTTP non-localhost, short keys, credentials, or malformed URLs
+    expect(
+      validatePushSubscriptionPayload({
+        endpoint: 'http://push.example.org/sub',
+        keys: { p256dh: 'BOr7fSamplePublicKeyBase64UrlEncodedString123456', auth: 'SampleAuthSecretBase64Url1234' },
+      })
+    ).toBeNull();
+    expect(
+      validatePushSubscriptionPayload({
+        endpoint: 'https://fcm.googleapis.com/fcm/send/sample',
+        keys: { p256dh: 'short', auth: 'short' },
+      })
+    ).toBeNull();
+    expect(validatePushSubscriptionPayload(null)).toBeNull();
   });
 });

@@ -96,6 +96,7 @@ interface DashboardData {
   };
   ownSummary: {
     hasMemberRole?: boolean;
+    isNonContributor?: boolean;
     member: {
       memberNumber: string;
       fullNameEn: string;
@@ -171,7 +172,8 @@ export const DashboardView: React.FC<{
   const canViewTreasury = user.roles.some((r) =>
     ['admin', 'treasurer', 'auditor'].includes(r)
   );
-  const showOwnDues = data?.ownSummary.hasMemberRole !== false;
+  const showOwnDues =
+    data?.ownSummary.hasMemberRole !== false && !data?.ownSummary.isNonContributor;
 
   const inHandInr = data?.amountInHand?.inrTotal ?? data?.balances.inrTotal ?? '0.00';
   const inHandAed = data?.amountInHand?.aedTotal ?? data?.balances.aedTotal ?? '0.00';

@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Bell,
+  BellOff,
+  BellRing,
   FileCheck2,
   Globe,
   HandHeart,
@@ -26,6 +28,12 @@ import {
 import type { Language } from './shared/i18n/translations';
 import { translations } from './shared/i18n/translations';
 import { OfflineIndicator, PWAInstallButton } from './shared/pwa/PWAInstall';
+import {
+  disableWebPushNotifications,
+  enableWebPushNotifications,
+  getWebPushStatus,
+  type WebPushState,
+} from './shared/pwa/pushClient';
 import type { SiteConfig } from './shared/siteConfig';
 import { LandingDesignView } from './features/admin/LandingDesignView';
 import { StreetsManager } from './features/admin/StreetsManager';
@@ -70,10 +78,11 @@ export default function App() {
   const [accountModalTab, setAccountModalTab] = useState<'profile' | 'password' | null>(null);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
 
-  // Committee notifications
+  // Notifications & Mobile Web Push (Committee, Treasurer, Admin)
   interface NotificationItem {
     id: string;
     type: string;
+    entityType?: string;
     entityId: string;
     requestNumber: string | null;
     titleEn: string;
@@ -81,11 +90,14 @@ export default function App() {
     messageEn: string;
     messageTa: string;
     isRead: boolean;
+    isPriority?: boolean;
     createdAt: string;
   }
   const [notifOpen, setNotifOpen] = useState(false);
   const [notificationsList, setNotificationsList] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [pushState, setPushState] = useState<WebPushState>('unsupported');
+  const [pushBusy, setPushBusy] = useState(false);
 
   const t = translations[lang];
   const appTitle =
@@ -158,10 +170,12 @@ export default function App() {
     };
   }, [fetchCurrentProfile]);
 
-  const isCommitteeMember = Boolean(user?.roles.includes('committee_member'));
+  const hasNotificationAccess = Boolean(
+    user?.roles.some((r) => r === 'committee_member' || r === 'treasurer' || r === 'admin')
+  );
 
   const loadNotifications = useCallback(async () => {
-    if (!user || !user.roles.includes('committee_member')) {
+    if (!user || !hasNotificationAccess) {
       setNotificationsList([]);
       setUnreadCount(0);
       return;
@@ -176,33 +190,67 @@ export default function App() {
     } catch {
       // Ignore transient polling failures
     }
-  }, [user]);
+  }, [user, hasNotificationAccess]);
 
   useEffect(() => {
-    if (!isCommitteeMember) {
+    if (!hasNotificationAccess) {
       setNotificationsList([]);
       setUnreadCount(0);
       setNotifOpen(false);
+      setPushState('unsupported');
       return;
     }
     void loadNotifications();
+    void getWebPushStatus().then(setPushState);
     const timer = window.setInterval(() => {
       void loadNotifications();
     }, 30_000);
     const onRefresh = () => void loadNotifications();
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'VWCF_NOTIFICATION_CLICK') {
+        const entityType = event.data?.entityType;
+        setActiveTab(entityType === 'payment_submission' ? 'contributions' : 'assistance');
+        void loadNotifications();
+      }
+    };
     window.addEventListener('vwcf:assistance-updated', onRefresh);
+    window.addEventListener('vwcf:contributions-updated', onRefresh);
+    window.addEventListener('vwcf:payout-updated', onRefresh);
     window.addEventListener('focus', onRefresh);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
     return () => {
       window.clearInterval(timer);
       window.removeEventListener('vwcf:assistance-updated', onRefresh);
+      window.removeEventListener('vwcf:contributions-updated', onRefresh);
+      window.removeEventListener('vwcf:payout-updated', onRefresh);
       window.removeEventListener('focus', onRefresh);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
     };
-  }, [isCommitteeMember, loadNotifications]);
+  }, [hasNotificationAccess, loadNotifications]);
+
+  const handleToggleWebPush = async () => {
+    setPushBusy(true);
+    try {
+      if (pushState === 'subscribed') {
+        const next = await disableWebPushNotifications();
+        setPushState(next);
+      } else {
+        const result = await enableWebPushNotifications();
+        setPushState(result.state);
+      }
+    } finally {
+      setPushBusy(false);
+    }
+  };
 
   const handleMarkNotificationRead = async (notif: NotificationItem) => {
     if (!notif.isRead) {
       setNotificationsList((prev) =>
-        prev.map((n) => (n.id === notif.id ? { ...n, isRead: true } : n))
+        prev.map((n) => (n.id === notif.id ? { ...n, isRead: true, isPriority: false } : n))
       );
       setUnreadCount((c) => Math.max(0, c - 1));
       try {
@@ -212,7 +260,7 @@ export default function App() {
       }
     }
     setNotifOpen(false);
-    setActiveTab('assistance');
+    setActiveTab(notif.entityType === 'payment_submission' ? 'contributions' : 'assistance');
   };
 
   const handleMarkAllRead = async () => {
@@ -401,7 +449,7 @@ export default function App() {
 
               <div className="flex items-center gap-2 shrink-0">
                 <PWAInstallButton label={t.installApp} />
-                {isCommitteeMember && (
+                {hasNotificationAccess && (
                   <div className="relative">
                     <button
                       type="button"
@@ -436,7 +484,7 @@ export default function App() {
                         <div
                           role="dialog"
                           aria-label={t.notificationsTitle}
-                          className="fixed right-3 top-14 z-50 w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg sm:absolute sm:right-0 sm:top-full sm:mt-2 sm:w-88 dark:border-slate-700 dark:bg-slate-900"
+                          className="fixed right-3 top-14 z-50 w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg sm:absolute sm:right-0 sm:top-full sm:mt-2 sm:w-96 dark:border-slate-700 dark:bg-slate-900"
                         >
                           <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
                             <span className="text-xs font-semibold text-slate-900 dark:text-white">
@@ -452,43 +500,94 @@ export default function App() {
                               </button>
                             )}
                           </div>
+                          {pushState !== 'unsupported' && (
+                            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/70 px-4 py-2 dark:border-slate-800 dark:bg-slate-950/60">
+                              <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                                {pushState === 'subscribed'
+                                  ? t.pushEnabled
+                                  : pushState === 'denied'
+                                    ? t.pushBlocked
+                                    : t.enablePushAlerts}
+                              </span>
+                              {pushState !== 'denied' && (
+                                <button
+                                  type="button"
+                                  disabled={pushBusy}
+                                  onClick={() => void handleToggleWebPush()}
+                                  className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-60 ${
+                                    pushState === 'subscribed'
+                                      ? 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                                      : 'border-emerald-800 bg-emerald-800 text-white hover:bg-emerald-900'
+                                  }`}
+                                >
+                                  {pushState === 'subscribed' ? (
+                                    <>
+                                      <BellOff className="h-3 w-3" />
+                                      <span>{t.pushDisable}</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <BellRing className="h-3 w-3" />
+                                      <span>{t.enablePushAlerts}</span>
+                                    </>
+                                  )}
+                                </button>
+                              )}
+                            </div>
+                          )}
                           <div className="max-h-80 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800">
                             {notificationsList.length === 0 ? (
                               <p className="px-4 py-8 text-center text-xs text-slate-500">
                                 {t.noNotifications}
                               </p>
                             ) : (
-                              notificationsList.map((n) => (
-                                <button
-                                  key={n.id}
-                                  type="button"
-                                  onClick={() => void handleMarkNotificationRead(n)}
-                                  className={`flex w-full items-start gap-2.5 px-4 py-3 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60 ${
-                                    !n.isRead ? 'bg-emerald-50/60 dark:bg-emerald-950/30' : ''
-                                  }`}
-                                >
-                                  <span
-                                    className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
-                                      !n.isRead
-                                        ? n.type === 'assistance_rejected'
-                                          ? 'bg-red-600'
-                                          : 'bg-emerald-600'
-                                        : 'bg-transparent'
+                              notificationsList.map((n) => {
+                                const isPriority =
+                                  Boolean(n.isPriority) ||
+                                  (!n.isRead && n.entityType === 'assistance_request');
+                                return (
+                                  <button
+                                    key={n.id}
+                                    type="button"
+                                    onClick={() => void handleMarkNotificationRead(n)}
+                                    className={`flex w-full items-start gap-2.5 px-4 py-3 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60 ${
+                                      isPriority
+                                        ? 'border-l-2 border-l-amber-600 bg-amber-50/70 dark:border-l-amber-500 dark:bg-amber-950/30'
+                                        : !n.isRead
+                                          ? 'bg-emerald-50/60 dark:bg-emerald-950/30'
+                                          : ''
                                     }`}
-                                  />
-                                  <div className="min-w-0 flex-1">
-                                    <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                                      {lang === 'ta' ? n.titleTa : n.titleEn}
+                                  >
+                                    <span
+                                      className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
+                                        !n.isRead
+                                          ? isPriority
+                                            ? 'bg-amber-600'
+                                            : n.type === 'assistance_rejected'
+                                              ? 'bg-red-600'
+                                              : 'bg-emerald-600'
+                                          : 'bg-transparent'
+                                      }`}
+                                    />
+                                    <div className="min-w-0 flex-1">
+                                      {isPriority && (
+                                        <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-800 dark:text-amber-400">
+                                          {t.priorityAssistance}
+                                        </div>
+                                      )}
+                                      <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                                        {lang === 'ta' ? n.titleTa : n.titleEn}
+                                      </div>
+                                      <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                                        {lang === 'ta' ? n.messageTa : n.messageEn}
+                                      </div>
+                                      <div className="mt-1 font-mono text-[10px] tabular-nums text-slate-400">
+                                        {new Date(n.createdAt).toLocaleString()}
+                                      </div>
                                     </div>
-                                    <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
-                                      {lang === 'ta' ? n.messageTa : n.messageEn}
-                                    </div>
-                                    <div className="mt-1 font-mono text-[10px] tabular-nums text-slate-400">
-                                      {new Date(n.createdAt).toLocaleString()}
-                                    </div>
-                                  </div>
-                                </button>
-                              ))
+                                  </button>
+                                );
+                              })
                             )}
                           </div>
                         </div>

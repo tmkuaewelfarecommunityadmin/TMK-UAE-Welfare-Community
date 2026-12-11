@@ -46,17 +46,17 @@ test.describe('Landing Page & Public Workflows Spec', () => {
     await landing.openAssistanceTab();
     await landing.assertFitsViewportWidth('public-assistance-desktop');
 
-    // Placeholder & INR-only enforcement
+    // Placeholder (<= limit) & INR-only enforcement
     const amountInput = page.locator('input[type="number"]');
     await expect(amountInput).toBeVisible();
-    await expect(amountInput).toHaveAttribute('placeholder', /Enter amount \(< .+ INR\)/);
+    await expect(amountInput).toHaveAttribute('placeholder', /Enter amount \(<= .+ INR\)/);
     await expect(page.locator('input[value="INR (Indian Rupee)"]')).toBeVisible();
 
-    // Request Type shows Normal / Emergency without committee % details
-    const normalBtn = page.getByRole('button', { name: 'Normal', exact: true });
-    const emergencyBtn = page.getByRole('button', { name: 'Emergency', exact: true });
-    await expect(normalBtn).toBeVisible();
-    await expect(emergencyBtn).toBeVisible();
+    // Public assistance hides Normal / Urgent selector (defaults to normal) and omits committee % / verification
+    await expect(page.getByRole('button', { name: 'Normal', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Urgent', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Emergency', exact: true })).toHaveCount(0);
+    await expect(page.getByText(/Urgency|Request Type/i)).toHaveCount(0);
     await expect(page.getByText(/50%/)).toHaveCount(0);
     await expect(page.getByText(/Human Verification/i)).toHaveCount(0);
   });
