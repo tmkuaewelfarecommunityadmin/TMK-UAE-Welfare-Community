@@ -22,9 +22,29 @@ export default async function globalTeardown() {
   }
 
   try {
-    await db
-      .delete(assistanceRequests)
-      .where(eq(assistanceRequests.publicRequesterName, 'E2E XSS Safety Check'));
+    const publicTestReqs = await db
+      .select({ id: assistanceRequests.id })
+      .from(assistanceRequests)
+      .where(
+        or(
+          eq(assistanceRequests.publicRequesterName, 'E2E XSS Safety Check'),
+          eq(assistanceRequests.publicRequesterName, 'E2E Upload Test')
+        )
+      );
+    const publicTestReqIds = publicTestReqs.map((r) => r.id);
+    if (publicTestReqIds.length > 0) {
+      await db
+        .delete(attachments)
+        .where(
+          sql`${attachments.entityType} = 'assistance_request' AND ${inArray(attachments.entityId, publicTestReqIds)}`
+        );
+      await db
+        .delete(approvalRounds)
+        .where(inArray(approvalRounds.assistanceRequestId, publicTestReqIds));
+      await db
+        .delete(assistanceRequests)
+        .where(inArray(assistanceRequests.id, publicTestReqIds));
+    }
 
     if (process.env.E2E_OTHER_ATT_ID) {
       await db.delete(attachments).where(eq(attachments.id, process.env.E2E_OTHER_ATT_ID));

@@ -614,7 +614,7 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
                 </span>
                 <input
                   type="file"
-                  accept="image/png,image/jpeg,image/webp,application/pdf"
+                  accept="image/png,image/jpeg,image/webp,application/pdf,.png,.jpg,.jpeg,.webp,.pdf"
                   onChange={handleFileChange}
                   className="hidden"
                 />

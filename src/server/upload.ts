@@ -38,6 +38,14 @@ export const MAX_SLIDE_BYTES = 1536 * 1024; // 1.5 MB
 
 const STRICT_BASE64_REGEX = /^[A-Za-z0-9+/]+={0,2}$/;
 
+const RASTER_IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+
+const MP4_AUDIO_BRANDS = new Set(['M4A ', 'M4B ', 'M4P ', 'mp42', 'isom', 'iso2', 'qt  ', '3gp4', '3gp5']);
+
+function isAsciiWhitespaceByte(byte: number): boolean {
+  return byte === 0x09 || byte === 0x0a || byte === 0x0c || byte === 0x0d || byte === 0x20;
+}
+
 export function detectBinaryMimeType(buf: Buffer): string | null {
   if (buf.length < 4) return null;
 
@@ -70,11 +78,18 @@ export function detectBinaryMimeType(buf: Buffer): string | null {
     return 'image/webp';
   }
 
-  // PDF: %PDF-1.x or %PDF-2.x
+  // PDF: optional UTF-8 BOM + leading ASCII whitespace (max 64 bytes) then %PDF-1.x or %PDF-2.x
+  let pdfOffset = 0;
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    pdfOffset = 3;
+  }
+  while (pdfOffset < buf.length && pdfOffset < 64 && isAsciiWhitespaceByte(buf[pdfOffset])) {
+    pdfOffset++;
+  }
   if (
-    buf.length >= 8 &&
-    buf.subarray(0, 5).toString('ascii') === '%PDF-' &&
-    (buf[5] === 0x31 || buf[5] === 0x32)
+    buf.length >= pdfOffset + 8 &&
+    buf.subarray(pdfOffset, pdfOffset + 5).toString('ascii') === '%PDF-' &&
+    (buf[pdfOffset + 5] === 0x31 || buf[pdfOffset + 5] === 0x32)
   ) {
     return 'application/pdf';
   }
@@ -98,8 +113,12 @@ export function detectBinaryMimeType(buf: Buffer): string | null {
     return 'audio/wav';
   }
 
-  // MP4 / M4A container: ....ftyp
-  if (buf.length >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+  // MP4 / M4A audio container: ....ftyp<audio-brand>
+  if (
+    buf.length >= 12 &&
+    buf.subarray(4, 8).toString('ascii') === 'ftyp' &&
+    MP4_AUDIO_BRANDS.has(buf.subarray(8, 12).toString('ascii'))
+  ) {
     return 'audio/mp4';
   }
 
@@ -140,6 +159,37 @@ function decodeStrictBase64(rawBase64: string, maxBytes: number, errorMessage: s
   return buf;
 }
 
+function normalizeDeclaredAttachmentMime(rawMime: string, ext: string): string {
+  const base = rawMime.split(';')[0]?.trim().toLowerCase() || '';
+  if (base === 'image/jpg' || base === 'image/pjpeg') return 'image/jpeg';
+  if (base === 'image/x-png') return 'image/png';
+  if (
+    base === 'application/x-pdf' ||
+    base === 'application/acrobat' ||
+    base === 'applications/vnd.pdf' ||
+    base === 'text/pdf'
+  ) {
+    return 'application/pdf';
+  }
+  if (!base || base === 'application/octet-stream' || base === 'binary/octet-stream') {
+    return EXTENSION_TO_ALLOWED_MIMES[ext] || base;
+  }
+  return base;
+}
+
+function appendExtensionForMime(fileName: string, mimeType: string): string {
+  const extByMime: Record<string, string> = {
+    'image/png': '.png',
+    'image/jpeg': '.jpg',
+    'image/webp': '.webp',
+    'application/pdf': '.pdf',
+  };
+  const suffix = extByMime[mimeType];
+  if (!suffix) return fileName;
+  const maxBaseLen = Math.max(1, 140 - suffix.length);
+  return `${fileName.slice(0, maxBaseLen)}${suffix}`;
+}
+
 export function validateAttachmentPayload(att: unknown): {
   fileName: string;
   mimeType: string;
@@ -148,8 +198,9 @@ export function validateAttachmentPayload(att: unknown): {
 } | null {
   if (!att || typeof att !== 'object') return null;
   const obj = att as Record<string, unknown>;
-  const fileName = sanitizeUploadFileName(obj.fileName);
-  const declaredMime = String(obj.mimeType || '').trim().toLowerCase();
+  const rawFileName = sanitizeUploadFileName(obj.fileName);
+  const ext = path.posix.extname(rawFileName).toLowerCase();
+  const declaredMime = normalizeDeclaredAttachmentMime(String(obj.mimeType || ''), ext);
   const rawBase64 = String(obj.fileDataBase64 || '');
   const cleanBase64 = rawBase64.includes(',') ? rawBase64.split(',')[1] : rawBase64;
 
@@ -157,9 +208,13 @@ export function validateAttachmentPayload(att: unknown): {
     throw new Error('Unsupported attachment type. Allowed: PNG, JPG, WEBP, PDF.');
   }
 
-  const ext = path.posix.extname(fileName).toLowerCase();
-  const expectedMimeForExt = EXTENSION_TO_ALLOWED_MIMES[ext];
-  if (!expectedMimeForExt || expectedMimeForExt !== declaredMime) {
+  const expectedMimeForExt = ext ? EXTENSION_TO_ALLOWED_MIMES[ext] : declaredMime;
+  if (!expectedMimeForExt) {
+    throw new Error('Uploaded file extension does not match its declared file type.');
+  }
+  const declaredIsImage = RASTER_IMAGE_MIME_TYPES.has(declaredMime);
+  const extIsImage = RASTER_IMAGE_MIME_TYPES.has(expectedMimeForExt);
+  if (declaredMime !== expectedMimeForExt && !(declaredIsImage && extIsImage)) {
     throw new Error('Uploaded file extension does not match its declared file type.');
   }
 
@@ -173,12 +228,18 @@ export function validateAttachmentPayload(att: unknown): {
   if (!detectedMime || !ALLOWED_ATTACHMENT_MIME_TYPES.has(detectedMime)) {
     throw new Error('Uploaded file signature does not match a valid PNG, JPG, WEBP, or PDF.');
   }
-  if (detectedMime !== declaredMime || detectedMime !== expectedMimeForExt) {
+
+  const detectedIsImage = RASTER_IMAGE_MIME_TYPES.has(detectedMime);
+  const matchesExact = detectedMime === declaredMime && detectedMime === expectedMimeForExt;
+  const matchesSafeImageFamily = detectedIsImage && declaredIsImage && extIsImage;
+  if (!matchesExact && !matchesSafeImageFamily) {
     throw new Error('Uploaded file content does not match its declared file type.');
   }
 
+  const finalFileName = ext ? rawFileName : appendExtensionForMime(rawFileName, detectedMime);
+
   return {
-    fileName,
+    fileName: finalFileName,
     mimeType: detectedMime,
     sizeBytes: buf.length,
     fileDataBase64: buf.toString('base64'),
@@ -243,18 +304,17 @@ export function validateAvatarDataUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') {
     throw new Error('Invalid avatar payload.');
   }
-  const match = raw.trim().match(/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)$/);
+  const match = raw.trim().match(/^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$/i);
   if (!match) {
     throw new Error('Avatar photo must be a valid PNG, JPG, or WEBP image.');
   }
-  const declaredMime = `image/${match[1]}`;
   const buf = decodeStrictBase64(
     match[2],
     MAX_AVATAR_BYTES,
     'Avatar photo must be non-empty and under 1 MB.'
   );
   const detectedMime = detectBinaryMimeType(buf);
-  if (detectedMime !== declaredMime) {
+  if (!detectedMime || !RASTER_IMAGE_MIME_TYPES.has(detectedMime)) {
     throw new Error('Avatar photo binary signature does not match PNG, JPG, or WEBP.');
   }
   return `data:${detectedMime};base64,${buf.toString('base64')}`;
@@ -268,18 +328,17 @@ export function validateSlideImageUrl(raw: unknown): string {
   if (/^\/slides\/[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp)$/.test(trimmed)) {
     return trimmed;
   }
-  const match = trimmed.match(/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)$/);
+  const match = trimmed.match(/^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$/i);
   if (!match) {
     throw new Error('Slide images must be valid PNG, JPG, or WEBP files.');
   }
-  const declaredMime = `image/${match[1]}`;
   const buf = decodeStrictBase64(
     match[2],
     MAX_SLIDE_BYTES,
     'Each slider photo must be under 1.5 MB.'
   );
   const detectedMime = detectBinaryMimeType(buf);
-  if (detectedMime !== declaredMime) {
+  if (!detectedMime || !RASTER_IMAGE_MIME_TYPES.has(detectedMime)) {
     throw new Error('Slide image binary signature does not match PNG, JPG, or WEBP.');
   }
   return `data:${detectedMime};base64,${buf.toString('base64')}`;

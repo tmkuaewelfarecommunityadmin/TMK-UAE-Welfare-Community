@@ -1,4 +1,8 @@
+import 'dotenv/config';
 import { expect, test } from '@playwright/test';
+import { sql } from 'drizzle-orm';
+import { db } from '../../../src/db/index.ts';
+import { rateLimitBuckets } from '../../../src/db/schema.ts';
 import { AuthDriver } from '../drivers/AuthDriver';
 import { GovernanceDriver } from '../drivers/GovernanceDriver';
 import { LandingDriver } from '../drivers/LandingDriver';
@@ -369,6 +373,125 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
     expect(apiChecks.comEditAssist).toEqual({ status: 403, code: 'SSO_REQUIRED' });
     expect(apiChecks.admApproveAll).toEqual({ status: 403, code: 'SSO_REQUIRED' });
     expect(apiChecks.admEditAssist).toEqual({ status: 403, code: 'SSO_REQUIRED' });
+
+    await auth.signOut();
+  });
+
+  test('JPG, PNG, and PDF attachments are accepted in public assistance and member contribution forms', async ({
+    page,
+  }) => {
+    expect(MEMBER_USER).toBeTruthy();
+
+    if (process.env.SQL_HOST || process.env.DATABASE_URL) {
+      await db
+        .delete(rateLimitBuckets)
+        .where(
+          sql`${rateLimitBuckets.bucketKey} LIKE 'public-asst:%' OR ${rateLimitBuckets.bucketKey} LIKE 'login:%'`
+        );
+    }
+
+    const landing = new LandingDriver(page);
+    const auth = new AuthDriver(page);
+
+    const jpgBuffer = Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x10, 0x45, 0x78, 0x69, 0x66]);
+    const pngBuffer = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+    const pdfBuffer = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from('%PDF-1.7\n1 0 obj\n', 'ascii'),
+    ]);
+
+    // 1. Public Assistance UI with real JPG (including PNG bytes saved as .jpg) and PDF uploads
+    await landing.goto();
+    await landing.openAssistanceTab();
+
+    await page.locator('form input[type="text"]').first().fill('E2E Upload Test');
+    await page.locator('form input[type="text"]').nth(2).fill('Upload Beneficiary JPG');
+    await page.locator('form input[type="number"]').fill('1200');
+    const reasonSelect = page.locator('form select');
+    const firstValidReason = await reasonSelect.locator('option').nth(1).getAttribute('value');
+    if (firstValidReason) {
+      await reasonSelect.selectOption(firstValidReason);
+    }
+
+    // Upload a .jpg file whose bytes are PNG (common mobile/WhatsApp download case)
+    await page.locator('form input[type="file"]').setInputFiles({
+      name: 'whatsapp_proof.jpg',
+      mimeType: 'image/jpeg',
+      buffer: pngBuffer,
+    });
+    await expect(page.getByText('whatsapp_proof.jpg')).toBeVisible();
+    await page.locator('form button[type="submit"]').click();
+    await expect(page.getByTestId('public-assistance-confirmation')).toBeVisible({
+      timeout: 15_000,
+    });
+
+    // Submit a second public assistance request with a BOM-prefixed PDF
+    await page.getByRole('button', { name: /Submit Another Request/i }).click();
+    await page.locator('form input[type="text"]').first().fill('E2E Upload Test');
+    await page.locator('form input[type="text"]').nth(2).fill('Upload Beneficiary PDF');
+    await page.locator('form input[type="number"]').fill('1500');
+    if (firstValidReason) {
+      await page.locator('form select').selectOption(firstValidReason);
+    }
+    await page.locator('form input[type="file"]').setInputFiles({
+      name: 'bill_receipt.pdf',
+      mimeType: 'application/pdf',
+      buffer: pdfBuffer,
+    });
+    await expect(page.getByText('bill_receipt.pdf')).toBeVisible();
+    await page.locator('form button[type="submit"]').click();
+    await expect(page.getByTestId('public-assistance-confirmation')).toBeVisible({
+      timeout: 15_000,
+    });
+
+    // 2. Member Contribution UI with real JPEG, PDF, and PNG receipt uploads
+    await auth.signInWithUsername(MEMBER_USER, MEMBER_PASS);
+    await auth.expectAuthenticatedDashboard();
+    await page.getByRole('button', { name: 'Contributions' }).click();
+
+    await page.getByRole('button', { name: 'Submit Contribution' }).click();
+    await page.locator('form input[type="number"]').fill('425');
+    await page.locator('input[placeholder*="UTR / Bank Ref"]').fill(`UPL-JPG-${Date.now()}`);
+    await page.locator('form input[type="file"]').setInputFiles({
+      name: 'member_receipt.jpg',
+      mimeType: 'image/jpeg',
+      buffer: jpgBuffer,
+    });
+    await expect(page.getByText('member_receipt.jpg')).toBeVisible();
+    await page.locator('form button[type="submit"]').click();
+    await expect(page.getByText(/Payment submitted as Pending Verification/i)).toBeVisible({
+      timeout: 15_000,
+    });
+
+    // Log another contribution with PDF proof
+    await page.getByRole('button', { name: 'Submit Contribution' }).click();
+    await page.locator('form input[type="number"]').fill('426');
+    await page.locator('input[placeholder*="UTR / Bank Ref"]').fill(`UPL-PDF-${Date.now()}`);
+    await page.locator('form input[type="file"]').setInputFiles({
+      name: 'transfer_advice.pdf',
+      mimeType: 'application/pdf',
+      buffer: pdfBuffer,
+    });
+    await expect(page.getByText('transfer_advice.pdf')).toBeVisible();
+    await page.locator('form button[type="submit"]').click();
+    await expect(page.getByText(/Payment submitted as Pending Verification/i)).toBeVisible({
+      timeout: 15_000,
+    });
+
+    // Log another contribution with PNG proof
+    await page.getByRole('button', { name: 'Submit Contribution' }).click();
+    await page.locator('form input[type="number"]').fill('427');
+    await page.locator('input[placeholder*="UTR / Bank Ref"]').fill(`UPL-PNG-${Date.now()}`);
+    await page.locator('form input[type="file"]').setInputFiles({
+      name: 'screenshot_proof.png',
+      mimeType: 'image/png',
+      buffer: pngBuffer,
+    });
+    await expect(page.getByText('screenshot_proof.png')).toBeVisible();
+    await page.locator('form button[type="submit"]').click();
+    await expect(page.getByText(/Payment submitted as Pending Verification/i)).toBeVisible({
+      timeout: 15_000,
+    });
 
     await auth.signOut();
   });

@@ -111,9 +111,29 @@ describe('security hardening controls', () => {
       })
     ).toThrow(/extension/i);
 
-    // Valid PDF signature
+    // Valid JPEG signatures (JFIF, EXIF, DQT) + image/jpg alias + empty/octet-stream MIME fallback
+    const jpgBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x10, 0x45, 0x78, 0x69, 0x66]);
+    expect(detectBinaryMimeType(jpgBytes)).toBe('image/jpeg');
+    expect(
+      validateAttachmentPayload({
+        fileName: 'Receipt.JPG',
+        mimeType: 'image/jpg',
+        fileDataBase64: jpgBytes.toString('base64'),
+      })?.mimeType
+    ).toBe('image/jpeg');
+    expect(
+      validateAttachmentPayload({
+        fileName: 'photo.jpeg',
+        mimeType: '',
+        fileDataBase64: `data:application/octet-stream;base64,${jpgBytes.toString('base64')}`,
+      })?.mimeType
+    ).toBe('image/jpeg');
+
+    // Valid PDF signature (standard, BOM/whitespace-prefixed, and x-pdf/empty MIME)
     const pdfBytes = Buffer.from('%PDF-1.7\n1 0 obj\n', 'ascii');
+    const bomPdfBytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf, 0x0a, 0x20]), pdfBytes]);
     expect(detectBinaryMimeType(pdfBytes)).toBe('application/pdf');
+    expect(detectBinaryMimeType(bomPdfBytes)).toBe('application/pdf');
     expect(
       validateAttachmentPayload({
         fileName: 'doc.pdf',
@@ -121,6 +141,17 @@ describe('security hardening controls', () => {
         fileDataBase64: pdfBytes.toString('base64'),
       })?.mimeType
     ).toBe('application/pdf');
+    expect(
+      validateAttachmentPayload({
+        fileName: 'bank_statement.PDF',
+        mimeType: 'application/x-pdf',
+        fileDataBase64: bomPdfBytes.toString('base64'),
+      })?.mimeType
+    ).toBe('application/pdf');
+
+    // Polyglot HTML disguised before %PDF- header rejected
+    const htmlBeforePdf = Buffer.from('<script>alert(1)</script>%PDF-1.7\n', 'ascii');
+    expect(detectBinaryMimeType(htmlBeforePdf)).toBeNull();
 
     // Malformed PDF version (%PDF-9.x) rejected
     const badPdfBytes = Buffer.from('%PDF-9.0\n1 0 obj\n', 'ascii');
@@ -153,12 +184,27 @@ describe('security hardening controls', () => {
       })
     ).toThrow(/signature/i);
 
-    // Declared JPEG containing real PNG bytes -> content mismatch
+    // Real PNG/WEBP bytes saved under .jpg extension (common on WhatsApp/mobile downloads) normalized to detected image MIME
+    const normalizedJpgName = validateAttachmentPayload({
+      fileName: 'whatsapp_receipt.jpg',
+      mimeType: 'image/jpeg',
+      fileDataBase64: pngBytes.toString('base64'),
+    });
+    expect(normalizedJpgName?.mimeType).toBe('image/png');
+
+    // Cross-category spoofs (PDF disguised as JPG or PNG disguised as PDF) strictly rejected
     expect(() =>
       validateAttachmentPayload({
-        fileName: 'mismatch.jpg',
-        mimeType: 'image/jpeg',
+        fileName: 'fake.pdf',
+        mimeType: 'application/pdf',
         fileDataBase64: pngBytes.toString('base64'),
+      })
+    ).toThrow(/match/i);
+    expect(() =>
+      validateAttachmentPayload({
+        fileName: 'fake.jpg',
+        mimeType: 'image/jpeg',
+        fileDataBase64: pdfBytes.toString('base64'),
       })
     ).toThrow(/match/i);
 

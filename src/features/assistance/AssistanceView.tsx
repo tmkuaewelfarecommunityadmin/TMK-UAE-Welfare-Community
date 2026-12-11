@@ -1075,7 +1075,7 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
                 <span className="truncate">{attachment ? attachment.fileName : 'Attach proof...'}</span>
                 <input
                   type="file"
-                  accept="image/png,image/jpeg,image/webp,application/pdf"
+                  accept="image/png,image/jpeg,image/webp,application/pdf,.png,.jpg,.jpeg,.webp,.pdf"
                   onChange={handleFile}
                   className="hidden"
                 />

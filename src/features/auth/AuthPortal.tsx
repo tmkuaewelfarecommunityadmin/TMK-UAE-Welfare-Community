@@ -1023,7 +1023,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   </span>
                   <input
                     type="file"
-                    accept="image/png,image/jpeg,image/webp,application/pdf"
+                    accept="image/png,image/jpeg,image/webp,application/pdf,.png,.jpg,.jpeg,.webp,.pdf"
                     onChange={handleAttachmentChange}
                     className="hidden"
                   />
