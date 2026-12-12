@@ -142,6 +142,7 @@ const MemberStatusBadge: React.FC<{ status: 'active' | 'inactive'; lang: Languag
 
 export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ user, lang }) => {
   const t = translations[lang];
+  // Super admin inherits all admin access and is exempt from SSO check
   const isSso = user.authMethod === 'sso' || isSuperAdminRole(user.roles);
   const isAdmin = hasAdminRole(user.roles);
   const hasMemberAdminRole = isAdmin || user.roles.includes('committee_member');
