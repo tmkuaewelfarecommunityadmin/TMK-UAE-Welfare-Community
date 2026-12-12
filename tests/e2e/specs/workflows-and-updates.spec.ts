@@ -1009,6 +1009,14 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
     let saMemberId = '';
     let saAccountId = '';
 
+    if (process.env.SQL_HOST || process.env.DATABASE_URL) {
+      await db
+        .delete(rateLimitBuckets)
+        .where(
+          sql`${rateLimitBuckets.bucketKey} LIKE 'login%' OR ${rateLimitBuckets.bucketKey} LIKE 'public-%'`
+        );
+    }
+
     try {
       const [superAdminRole] = await db
         .select()
@@ -1057,12 +1065,20 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
 
       // 1. Admin views Members & Roles -> super_admin row is locked/uneditable, and super_admin role is NOT shown for assignment
       await page.route('**/api/auth/me', async (route) => {
-        const response = await route.fetch();
-        const json = await response.json();
-        if (json?.user) {
-          json.user.authMethod = 'sso';
+        try {
+          const response = await route.fetch();
+          if (response.status() === 200) {
+            const json = await response.json();
+            if (json?.user) {
+              json.user.authMethod = 'sso';
+            }
+            await route.fulfill({ response, json });
+            return;
+          }
+          await route.fulfill({ response });
+        } catch {
+          await route.continue();
         }
-        await route.fulfill({ response, json });
       });
 
       await auth.signInWithUsername(ADMIN_USER, ADMIN_PASS);
@@ -1114,6 +1130,14 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
       });
       expect(rolesBlocked.status()).toBe(403);
 
+      await page.unroute('**/api/auth/me');
+      if (process.env.SQL_HOST || process.env.DATABASE_URL) {
+        await db
+          .delete(rateLimitBuckets)
+          .where(
+            sql`${rateLimitBuckets.bucketKey} LIKE 'login%'`
+          );
+      }
       await auth.signOut();
 
       // 2. Sign in as super_admin (who ONLY holds 'super_admin' role) -> verify ALL admin nav tabs, endpoints & self-update work
