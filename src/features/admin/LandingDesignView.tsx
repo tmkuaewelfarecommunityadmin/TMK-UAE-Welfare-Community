@@ -42,6 +42,9 @@ export const LandingDesignView: React.FC<{
   const [maxPublicAssistanceInr, setMaxPublicAssistanceInr] = useState<string>(
     String(siteConfig?.maxPublicAssistanceInr ?? 25000)
   );
+  const [publicAssistanceEnabled, setPublicAssistanceEnabled] = useState<boolean>(
+    siteConfig?.publicAssistanceEnabled !== false
+  );
   const [sliderPhotos, setSliderPhotos] = useState<LandingSlidePhoto[]>(
     siteConfig?.sliderPhotos || []
   );
@@ -61,6 +64,7 @@ export const LandingDesignView: React.FC<{
     setHeroSubtitleEn(siteConfig.heroSubtitleEn);
     setHeroSubtitleTa(siteConfig.heroSubtitleTa);
     setMaxPublicAssistanceInr(String(siteConfig.maxPublicAssistanceInr ?? 25000));
+    setPublicAssistanceEnabled(siteConfig.publicAssistanceEnabled !== false);
     setSliderPhotos(siteConfig.sliderPhotos || []);
     setHighlights(siteConfig.highlights || []);
   }, [siteConfig]);
@@ -159,6 +163,7 @@ export const LandingDesignView: React.FC<{
           heroSubtitleEn,
           heroSubtitleTa,
           maxPublicAssistanceInr: parsedLimit,
+          publicAssistanceEnabled,
           sliderPhotos,
           highlights,
         }),
@@ -350,6 +355,25 @@ export const LandingDesignView: React.FC<{
               className="w-full max-w-xs rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
             />
             <p className="mt-1 text-[11px] text-slate-500">{t.maxPublicAssistanceHint}</p>
+          </div>
+          <div className="sm:col-span-2">
+            <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+              <input
+                type="checkbox"
+                data-testid="landing-public-assistance-checkbox"
+                checked={publicAssistanceEnabled}
+                onChange={(e) => setPublicAssistanceEnabled(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-800 focus:ring-emerald-700"
+              />
+              <div>
+                <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                  {t.publicAssistanceEnabledLabel}
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  {t.publicAssistanceEnabledHint}
+                </p>
+              </div>
+            </label>
           </div>
         </div>
       </section>

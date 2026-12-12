@@ -50,6 +50,7 @@ export const DEFAULT_SITE_SETTINGS: {
   highlights: LandingHighlight[];
   sliderPhotos: LandingSlidePhoto[];
   maxPublicAssistanceInr: number;
+  publicAssistanceEnabled: boolean;
 } = {
   id: 'default',
   appTitleEn: 'Village Welfare Fund',
@@ -62,6 +63,7 @@ export const DEFAULT_SITE_SETTINGS: {
   heroSubtitleTa:
     'சமூக சந்தா, குழு ஒப்புதலுடன் கூடிய நலத்திட்ட உதவி மற்றும் இரு நாணய கருவூல மேலாண்மை.',
   maxPublicAssistanceInr: 25000,
+  publicAssistanceEnabled: true,
   highlights: [
     {
       id: 'h-1',

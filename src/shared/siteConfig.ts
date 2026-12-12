@@ -25,6 +25,7 @@ export interface SiteConfig {
   highlights: LandingHighlight[];
   sliderPhotos: LandingSlidePhoto[];
   maxPublicAssistanceInr?: number;
+  publicAssistanceEnabled?: boolean;
 }
 
 const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);

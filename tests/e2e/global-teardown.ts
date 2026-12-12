@@ -3,6 +3,7 @@ import { eq, inArray, or, sql } from 'drizzle-orm';
 import { db, pool } from '../../src/db/index.ts';
 import {
   approvalRounds,
+  assistanceApprovals,
   assistanceRequests,
   attachments,
   contributionDues,
@@ -11,6 +12,7 @@ import {
   paymentSubmissions,
   pushSubscriptions,
   rateLimitBuckets,
+  siteSettings,
   userAccounts,
 } from '../../src/db/schema.ts';
 
@@ -28,15 +30,38 @@ export default async function globalTeardown() {
       .where(
         or(
           eq(assistanceRequests.publicRequesterName, 'E2E XSS Safety Check'),
-          eq(assistanceRequests.publicRequesterName, 'E2E Upload Test')
+          eq(assistanceRequests.publicRequesterName, 'E2E Upload Test'),
+          eq(assistanceRequests.publicRequesterName, 'E2E Search Suite')
         )
       );
     const publicTestReqIds = publicTestReqs.map((r) => r.id);
     if (publicTestReqIds.length > 0) {
+      const roundRows = await db
+        .select({ id: approvalRounds.id })
+        .from(approvalRounds)
+        .where(inArray(approvalRounds.assistanceRequestId, publicTestReqIds));
+      const roundIds = roundRows.map((r) => r.id);
+      if (roundIds.length > 0) {
+        const voteRows = await db
+          .select({ id: assistanceApprovals.id })
+          .from(assistanceApprovals)
+          .where(inArray(assistanceApprovals.approvalRoundId, roundIds));
+        const voteIds = voteRows.map((v) => v.id);
+        if (voteIds.length > 0) {
+          await db
+            .delete(attachments)
+            .where(
+              sql`${attachments.entityType} = 'assistance_approval' AND ${inArray(attachments.entityId, voteIds)}`
+            );
+        }
+        await db
+          .delete(assistanceApprovals)
+          .where(inArray(assistanceApprovals.approvalRoundId, roundIds));
+      }
       await db
         .delete(attachments)
         .where(
-          sql`${attachments.entityType} = 'assistance_request' AND ${inArray(attachments.entityId, publicTestReqIds)}`
+          sql`${attachments.entityType} IN ('assistance_request', 'assistance_payout') AND ${inArray(attachments.entityId, publicTestReqIds)}`
         );
       await db
         .delete(approvalRounds)
@@ -45,6 +70,8 @@ export default async function globalTeardown() {
         .delete(assistanceRequests)
         .where(inArray(assistanceRequests.id, publicTestReqIds));
     }
+
+    await db.update(siteSettings).set({ publicAssistanceEnabled: true });
 
     if (process.env.E2E_OTHER_ATT_ID) {
       await db.delete(attachments).where(eq(attachments.id, process.env.E2E_OTHER_ATT_ID));
@@ -75,7 +102,7 @@ export default async function globalTeardown() {
         await db
           .delete(attachments)
           .where(
-            sql`${attachments.entityType} = 'assistance_request' AND ${inArray(attachments.entityId, reqIds)}`
+            sql`${attachments.entityType} IN ('assistance_request', 'assistance_payout') AND ${inArray(attachments.entityId, reqIds)}`
           );
         await db.delete(approvalRounds).where(inArray(approvalRounds.assistanceRequestId, reqIds));
         await db.delete(assistanceRequests).where(inArray(assistanceRequests.id, reqIds));

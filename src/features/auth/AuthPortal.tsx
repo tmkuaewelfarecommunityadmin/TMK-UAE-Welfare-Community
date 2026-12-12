@@ -113,6 +113,13 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     const val = Number(siteConfig?.maxPublicAssistanceInr);
     return Number.isFinite(val) && val > 0 ? Math.floor(val) : 25000;
   }, [siteConfig]);
+  const publicAssistanceEnabled = siteConfig?.publicAssistanceEnabled !== false;
+
+  useEffect(() => {
+    if (!publicAssistanceEnabled && section === 'assistance') {
+      setSection('overview');
+    }
+  }, [publicAssistanceEnabled, section]);
 
   const slides = useMemo(() => siteConfig?.sliderPhotos || [], [siteConfig]);
   const highlights = useMemo(() => siteConfig?.highlights || [], [siteConfig]);
@@ -409,15 +416,17 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
             >
               {t.overview}
             </button>
-            <button
-              type="button"
-              onClick={() => setSection('assistance')}
-              className={`whitespace-nowrap shrink-0 transition-colors hover:text-slate-900 dark:hover:text-white ${
-                section === 'assistance' ? 'text-emerald-800 underline underline-offset-8 dark:text-emerald-400' : ''
-              }`}
-            >
-              {t.publicAssistance}
-            </button>
+            {publicAssistanceEnabled && (
+              <button
+                type="button"
+                onClick={() => setSection('assistance')}
+                className={`whitespace-nowrap shrink-0 transition-colors hover:text-slate-900 dark:hover:text-white ${
+                  section === 'assistance' ? 'text-emerald-800 underline underline-offset-8 dark:text-emerald-400' : ''
+                }`}
+              >
+                {t.publicAssistance}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setSection('track')}
@@ -451,19 +460,21 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
               <span>{lang === 'en' ? 'த' : 'EN'}</span>
             </button>
             <PWAInstallButton label={t.installApp} />
-            <button
-              type="button"
-              onClick={() => setSection('assistance')}
-              aria-label={t.publicAssistance}
-              title={t.publicAssistance}
-              className={`hidden h-[40px] w-[40px] items-center justify-center rounded-lg border transition sm:inline-flex shrink-0 ${
-                section === 'assistance'
-                  ? 'border-emerald-800 bg-emerald-50 text-emerald-900 dark:border-emerald-500 dark:bg-emerald-950/60 dark:text-emerald-300'
-                  : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700'
-              }`}
-            >
-              <HandHeart className="h-4 w-4" />
-            </button>
+            {publicAssistanceEnabled && (
+              <button
+                type="button"
+                onClick={() => setSection('assistance')}
+                aria-label={t.publicAssistance}
+                title={t.publicAssistance}
+                className={`hidden h-[40px] w-[40px] items-center justify-center rounded-lg border transition sm:inline-flex shrink-0 ${
+                  section === 'assistance'
+                    ? 'border-emerald-800 bg-emerald-50 text-emerald-900 dark:border-emerald-500 dark:bg-emerald-950/60 dark:text-emerald-300'
+                    : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700'
+                }`}
+              >
+                <HandHeart className="h-4 w-4" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setSection('signin')}
@@ -478,7 +489,10 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
 
         {/* Mobile & Tablet Quick Switcher */}
         <div className="flex border-t border-slate-200 px-2 lg:hidden dark:border-slate-800">
-          {(['overview', 'assistance', 'track'] as const).map((tab) => (
+          {(publicAssistanceEnabled
+            ? (['overview', 'assistance', 'track'] as const)
+            : (['overview', 'track'] as const)
+          ).map((tab) => (
             <button
               key={tab}
               type="button"
@@ -788,7 +802,28 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           </div>
         )}
 
-        {section === 'assistance' && (
+        {section === 'assistance' && !publicAssistanceEnabled && (
+          <div className="mx-auto max-w-xl rounded-xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-900">
+            <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+              {t.publicAssistance}
+            </h1>
+            <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">
+              {t.publicAssistanceDisabledNotice}
+            </p>
+            <div className="mt-5">
+              <button
+                type="button"
+                onClick={() => setSection('track')}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-emerald-800 px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-emerald-900"
+              >
+                <Search className="h-4 w-4" />
+                <span>{t.goToTracker}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {section === 'assistance' && publicAssistanceEnabled && (
           <div className="mx-auto max-w-3xl rounded-xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-900">
             {pubReceipt ? (
               <div

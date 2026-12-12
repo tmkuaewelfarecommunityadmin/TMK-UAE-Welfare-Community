@@ -20,11 +20,13 @@ import {
   validateSlideImageUrl,
   validateVoiceAttachmentPayload,
 } from '../../src/server/upload.ts';
+import { isGcsEnabled } from '../../src/server/gcs.ts';
 
 const ORIGINAL_NODE_ENV = process.env.NODE_ENV;
 const ORIGINAL_APP_ENV = process.env.APP_ENV;
 const ORIGINAL_SESSION_SECRET = process.env.SESSION_SECRET;
 const ORIGINAL_REQUIRE_SESSION_SECRET = process.env.REQUIRE_SESSION_SECRET;
+const ORIGINAL_GCS_BUCKET_NAME = process.env.GCS_BUCKET_NAME;
 
 afterEach(() => {
   process.env.NODE_ENV = ORIGINAL_NODE_ENV;
@@ -42,6 +44,11 @@ afterEach(() => {
     delete process.env.REQUIRE_SESSION_SECRET;
   } else {
     process.env.REQUIRE_SESSION_SECRET = ORIGINAL_REQUIRE_SESSION_SECRET;
+  }
+  if (ORIGINAL_GCS_BUCKET_NAME === undefined) {
+    delete process.env.GCS_BUCKET_NAME;
+  } else {
+    process.env.GCS_BUCKET_NAME = ORIGINAL_GCS_BUCKET_NAME;
   }
 });
 
@@ -335,5 +342,16 @@ describe('security hardening controls', () => {
       })
     ).toBeNull();
     expect(validatePushSubscriptionPayload(null)).toBeNull();
+  });
+
+  it('enables Cloud Storage only when GCS_BUCKET_NAME is configured', () => {
+    delete process.env.GCS_BUCKET_NAME;
+    expect(isGcsEnabled()).toBe(false);
+
+    process.env.GCS_BUCKET_NAME = '';
+    expect(isGcsEnabled()).toBe(false);
+
+    process.env.GCS_BUCKET_NAME = 'tmk-welfare-dev-attachments';
+    expect(isGcsEnabled()).toBe(true);
   });
 });

@@ -77,6 +77,12 @@ import {
   validateSlideImageUrl,
   validateVoiceAttachmentPayload,
 } from './upload.ts';
+import {
+  deleteObjectFromGcs,
+  downloadBufferFromGcs,
+  isGcsEnabled,
+  uploadBufferToGcs,
+} from './gcs.ts';
 
 const DEFAULT_AED_TO_INR_REPORTING_RATE = 22.5;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -124,6 +130,52 @@ function sanitizeCsvCell(val: unknown): string {
 }
 
 type DbExecutor = Pick<typeof db, 'select' | 'insert'>;
+
+async function insertAttachmentRecord(
+  tx: Pick<typeof db, 'insert'>,
+  params: {
+    entityType: string;
+    entityId: string;
+    fileName: string;
+    mimeType: string;
+    sizeBytes: number;
+    fileDataBase64: string;
+    uploadedByUserId?: string | null;
+  }
+): Promise<{ id: string; storageObjectKey: string | null }> {
+  let storageObjectKey: string | null = null;
+  let storedBase64: string | null = params.fileDataBase64;
+
+  if (isGcsEnabled()) {
+    const objectPath = `${params.entityType}/${params.entityId}/${crypto.randomUUID()}-${sanitizeUploadFileName(params.fileName)}`;
+    await uploadBufferToGcs({
+      buffer: Buffer.from(params.fileDataBase64, 'base64'),
+      destinationPath: objectPath,
+      contentType: params.mimeType,
+    });
+    storageObjectKey = objectPath;
+    storedBase64 = null;
+  }
+
+  const [inserted] = await tx
+    .insert(attachments)
+    .values({
+      entityType: params.entityType,
+      entityId: params.entityId,
+      fileName: params.fileName,
+      mimeType: params.mimeType,
+      sizeBytes: params.sizeBytes,
+      fileDataBase64: storedBase64,
+      storageObjectKey,
+      uploadedByUserId: params.uploadedByUserId ?? null,
+    })
+    .returning({
+      id: attachments.id,
+      storageObjectKey: attachments.storageObjectKey,
+    });
+
+  return inserted;
+}
 
 interface NotificationDispatchResult {
   recipientUserIds: string[];
@@ -1381,6 +1433,8 @@ export function createApiRouter(): express.Router {
           });
         }
         const maxPublicAssistanceInr = rawMaxInr;
+        const publicAssistanceEnabled =
+          body.publicAssistanceEnabled === undefined ? true : Boolean(body.publicAssistanceEnabled);
 
         const updated = await db.transaction(async (tx) => {
           const [row] = await tx
@@ -1395,6 +1449,7 @@ export function createApiRouter(): express.Router {
               heroSubtitleEn,
               heroSubtitleTa,
               maxPublicAssistanceInr,
+              publicAssistanceEnabled,
               highlights,
               sliderPhotos,
               updatedAt: new Date(),
@@ -1411,6 +1466,7 @@ export function createApiRouter(): express.Router {
                 heroSubtitleEn,
                 heroSubtitleTa,
                 maxPublicAssistanceInr,
+                publicAssistanceEnabled,
                 highlights,
                 sliderPhotos,
                 updatedAt: new Date(),
@@ -1432,6 +1488,7 @@ export function createApiRouter(): express.Router {
               appTitleTa,
               hasLogo: Boolean(logoDataUrl),
               maxPublicAssistanceInr,
+              publicAssistanceEnabled,
               slidesCount: sliderPhotos.length,
               highlightsCount: highlights.length,
             },
@@ -1444,6 +1501,60 @@ export function createApiRouter(): express.Router {
       } catch (error: any) {
         console.error('Update site config error:', error);
         return res.status(400).json({ error: error.message || 'Failed to update landing page settings.' });
+      }
+    }
+  );
+
+  router.patch(
+    '/admin/site-config/public-assistance',
+    requireAuth,
+    requireRole('admin'),
+    requireSsoForPrivileged,
+    async (req: AuthedRequest, res) => {
+      try {
+        await ensureReferenceData();
+        const auth = req.auth!;
+        if (typeof req.body?.enabled !== 'boolean') {
+          return res.status(400).json({ error: 'enabled must be a boolean.' });
+        }
+        const enabled = req.body.enabled;
+
+        const updated = await db.transaction(async (tx) => {
+          const [existing] = await tx
+            .select({ publicAssistanceEnabled: siteSettings.publicAssistanceEnabled })
+            .from(siteSettings)
+            .where(eq(siteSettings.id, 'default'))
+            .limit(1);
+
+          const [row] = await tx
+            .update(siteSettings)
+            .set({
+              publicAssistanceEnabled: enabled,
+              updatedAt: new Date(),
+              updatedBy: auth.userAccountId,
+            })
+            .where(eq(siteSettings.id, 'default'))
+            .returning();
+
+          await recordAudit(tx, {
+            actorUserId: auth.userAccountId,
+            actorMemberId: auth.memberId,
+            actorUsername: auth.username,
+            actorRoleCodes: auth.roles,
+            entityType: 'site_settings',
+            entityId: auth.userAccountId,
+            action: 'public_assistance_toggled',
+            oldValues: { publicAssistanceEnabled: existing?.publicAssistanceEnabled ?? true },
+            newValues: { publicAssistanceEnabled: enabled },
+          });
+
+          return row;
+        });
+
+        return res.json({ config: updated });
+      } catch (error: any) {
+        console.error('Toggle public assistance error:', error);
+        return res.status(500).json({ error: error.message || 'Failed to update public assistance setting.' });
       }
     }
   );
@@ -1500,10 +1611,19 @@ export function createApiRouter(): express.Router {
       const amountNum = Number(body.requestedAmount);
 
       const [siteRow] = await db
-        .select({ maxPublicAssistanceInr: siteSettings.maxPublicAssistanceInr })
+        .select({
+          maxPublicAssistanceInr: siteSettings.maxPublicAssistanceInr,
+          publicAssistanceEnabled: siteSettings.publicAssistanceEnabled,
+        })
         .from(siteSettings)
         .where(eq(siteSettings.id, 'default'))
         .limit(1);
+      if (siteRow && siteRow.publicAssistanceEnabled === false) {
+        return res.status(403).json({
+          error: 'Public assistance requests are currently disabled by an administrator.',
+          code: 'PUBLIC_ASSISTANCE_DISABLED',
+        });
+      }
       const maxPublicAssistanceInr =
         siteRow?.maxPublicAssistanceInr && siteRow.maxPublicAssistanceInr > 0
           ? siteRow.maxPublicAssistanceInr
@@ -1611,7 +1731,7 @@ export function createApiRouter(): express.Router {
         }
 
         if (attachmentData) {
-          await tx.insert(attachments).values({
+          await insertAttachmentRecord(tx, {
             entityType: 'assistance_request',
             entityId: created.id,
             ...attachmentData,
@@ -3423,7 +3543,7 @@ export function createApiRouter(): express.Router {
           .returning();
 
         if (attachmentData) {
-          await tx.insert(attachments).values({
+          await insertAttachmentRecord(tx, {
             entityType: 'payment_submission',
             entityId: submission.id,
             ...attachmentData,
@@ -4156,7 +4276,10 @@ export function createApiRouter(): express.Router {
         ) {
           isAuthorized = true;
         }
-      } else if (!isAuthorized && att.entityType === 'assistance_request') {
+      } else if (
+        !isAuthorized &&
+        (att.entityType === 'assistance_request' || att.entityType === 'assistance_payout')
+      ) {
         const [linkedReq] = await db
           .select({ requestedByUserId: assistanceRequests.requestedByUserId })
           .from(assistanceRequests)
@@ -4185,13 +4308,30 @@ export function createApiRouter(): express.Router {
         return res.status(403).json({ error: 'Forbidden: Not authorized to view this file.' });
       }
 
-      const buf = Buffer.from(att.fileDataBase64, 'base64');
+      let buf: Buffer;
+      if (att.storageObjectKey && isGcsEnabled()) {
+        try {
+          buf = await downloadBufferFromGcs(att.storageObjectKey);
+        } catch (gcsErr) {
+          console.error('Failed to download object from GCS:', gcsErr);
+          if (att.fileDataBase64) {
+            buf = Buffer.from(att.fileDataBase64, 'base64');
+          } else {
+            return res.status(404).json({ error: 'Attachment file not found in storage.' });
+          }
+        }
+      } else if (att.fileDataBase64) {
+        buf = Buffer.from(att.fileDataBase64, 'base64');
+      } else {
+        return res.status(404).json({ error: 'Attachment file not found.' });
+      }
+
       const detectedMime = detectBinaryMimeType(buf);
       const safeMime =
         detectedMime &&
         (ALLOWED_ATTACHMENT_MIME_TYPES.has(detectedMime) || ALLOWED_VOICE_MIME_TYPES.has(detectedMime))
           ? detectedMime
-          : 'application/octet-stream';
+          : att.mimeType || 'application/octet-stream';
       const safeName = sanitizeUploadFileName(att.fileName);
       const disposition =
         safeMime.startsWith('image/') || safeMime.startsWith('audio/') ? 'inline' : 'attachment';
@@ -4205,6 +4345,125 @@ export function createApiRouter(): express.Router {
     } catch (error) {
       console.error('Attachment download error:', error);
       return res.status(500).json({ error: 'Failed to retrieve attachment.' });
+    }
+  });
+
+  router.delete('/attachments/:id/voice', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const auth = req.auth!;
+      const attId = String(req.params.id || '').trim();
+      if (!isValidUuid(attId)) {
+        return res.status(400).json({ error: 'Invalid attachment ID.' });
+      }
+      const isPrivileged = auth.roles.some((r) =>
+        ['admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
+      );
+
+      const deleted = await db.transaction(async (tx) => {
+        const [att] = await tx
+          .select()
+          .from(attachments)
+          .where(eq(attachments.id, attId))
+          .limit(1);
+
+        if (!att) {
+          throw Object.assign(
+            new Error(
+              isPrivileged
+                ? 'Voice recording not found.'
+                : 'Forbidden: Not authorized to delete this voice recording.'
+            ),
+            { statusCode: isPrivileged ? 404 : 403 }
+          );
+        }
+
+        if (
+          !att.mimeType.startsWith('audio/') ||
+          (att.entityType !== 'assistance_request' && att.entityType !== 'assistance_approval')
+        ) {
+          throw Object.assign(new Error('Only assistance voice recordings can be deleted.'), {
+            statusCode: 400,
+          });
+        }
+
+        if (!att.uploadedByUserId || att.uploadedByUserId !== auth.userAccountId) {
+          throw Object.assign(
+            new Error('Forbidden: Only the user who added this voice recording can delete it.'),
+            { statusCode: 403 }
+          );
+        }
+
+        let parentStatus: string | null = null;
+        if (att.entityType === 'assistance_request') {
+          const [reqRow] = await tx
+            .select({ status: assistanceRequests.status })
+            .from(assistanceRequests)
+            .where(eq(assistanceRequests.id, att.entityId))
+            .limit(1);
+          parentStatus = reqRow?.status || null;
+        } else if (att.entityType === 'assistance_approval') {
+          const [voteReq] = await tx
+            .select({ status: assistanceRequests.status })
+            .from(assistanceApprovals)
+            .innerJoin(approvalRounds, eq(assistanceApprovals.approvalRoundId, approvalRounds.id))
+            .innerJoin(
+              assistanceRequests,
+              eq(approvalRounds.assistanceRequestId, assistanceRequests.id)
+            )
+            .where(eq(assistanceApprovals.id, att.entityId))
+            .limit(1);
+          parentStatus = voteReq?.status || null;
+        }
+
+        if (parentStatus === 'paid' || parentStatus === 'cancelled') {
+          throw Object.assign(
+            new Error('Cannot delete voice recordings after payout or cancellation.'),
+            { statusCode: 409 }
+          );
+        }
+
+        if (att.entityType === 'assistance_approval') {
+          await tx
+            .update(assistanceApprovals)
+            .set({ voiceAttachmentId: null })
+            .where(eq(assistanceApprovals.voiceAttachmentId, att.id));
+        }
+
+        const [removed] = await tx
+          .delete(attachments)
+          .where(eq(attachments.id, att.id))
+          .returning({
+            id: attachments.id,
+            storageObjectKey: attachments.storageObjectKey,
+            fileName: attachments.fileName,
+          });
+
+        await recordAudit(tx, {
+          actorUserId: auth.userAccountId,
+          actorMemberId: auth.memberId,
+          actorUsername: auth.username,
+          actorRoleCodes: auth.roles,
+          entityType: att.entityType,
+          entityId: att.entityId,
+          action: 'assistance_voice_deleted',
+          oldValues: {
+            attachmentId: att.id,
+            fileName: att.fileName,
+          },
+        });
+
+        return removed;
+      });
+
+      if (deleted?.storageObjectKey) {
+        void deleteObjectFromGcs(deleted.storageObjectKey);
+      }
+
+      return res.json({ ok: true, deletedId: deleted?.id || attId });
+    } catch (error: any) {
+      return res
+        .status(error.statusCode || 500)
+        .json({ error: error.message || 'Failed to delete voice recording.' });
     }
   });
 
@@ -4443,12 +4702,79 @@ export function createApiRouter(): express.Router {
         ['admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
       );
 
+      const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
+      const statusFilter =
+        typeof req.query.status === 'string' ? req.query.status.trim().toLowerCase() : '';
+      const requestTypeFilter =
+        typeof req.query.requestType === 'string' ? req.query.requestType.trim().toLowerCase() : '';
+      const rawPageSize =
+        typeof req.query.pageSize === 'string' ? req.query.pageSize.trim().toLowerCase() : '';
+      const page = Math.max(Number(req.query.page || 1) || 1, 1);
+
+      let effectiveLimit = 200;
+      if (rawPageSize === '5') effectiveLimit = 5;
+      else if (rawPageSize === '10') effectiveLimit = 10;
+      else if (rawPageSize === 'all') effectiveLimit = 500;
+      const offset = rawPageSize === 'all' || !rawPageSize ? 0 : (page - 1) * effectiveLimit;
+
+      const conditions = [];
+      if (!isPrivileged) {
+        conditions.push(eq(assistanceRequests.requestedByUserId, auth.userAccountId));
+      }
+      if (statusFilter) {
+        if (statusFilter === 'pending') {
+          conditions.push(inArray(assistanceRequests.status, ['pending_approval', 'submitted']));
+        } else if (
+          ['pending_approval', 'submitted', 'approved', 'paid', 'rejected', 'cancelled'].includes(
+            statusFilter
+          )
+        ) {
+          conditions.push(eq(assistanceRequests.status, statusFilter));
+        }
+      }
+      if (requestTypeFilter === 'normal' || requestTypeFilter === 'emergency') {
+        conditions.push(eq(assistanceRequests.requestType, requestTypeFilter));
+      }
+      if (q) {
+        const pattern = `%${q}%`;
+        conditions.push(
+          sql`(
+            ${assistanceRequests.requestNumber} ILIKE ${pattern}
+            OR ${assistanceRequests.beneficiaryNameEn} ILIKE ${pattern}
+            OR COALESCE(${assistanceRequests.beneficiaryNameTa}, '') ILIKE ${pattern}
+            OR COALESCE(${assistanceRequests.familyNameEn}, '') ILIKE ${pattern}
+            OR COALESCE(${assistanceRequests.streetEn}, '') ILIKE ${pattern}
+            OR COALESCE(${assistanceRequests.publicRequesterName}, '') ILIKE ${pattern}
+            OR COALESCE(${assistanceRequests.publicRequesterPhone}, '') ILIKE ${pattern}
+            OR ${assistanceRequests.reason} ILIKE ${pattern}
+            OR COALESCE(${assistanceRequests.payoutReference}, '') ILIKE ${pattern}
+            OR ${assistanceRequests.status} ILIKE ${pattern}
+            OR ${assistanceRequests.requestType} ILIKE ${pattern}
+            OR ${assistanceRequests.requestedAmount}::text ILIKE ${pattern}
+          )`
+        );
+      }
+
+      const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+      const [countRow] = await db
+        .select({ count: sql<number>`COUNT(*)::int` })
+        .from(assistanceRequests)
+        .where(whereClause);
+      const totalCount = countRow?.count ?? 0;
+
+      const priorityRankExpr = sql<number>`CASE
+        WHEN ${assistanceRequests.status} IN ('pending_approval', 'submitted') THEN 0
+        WHEN ${assistanceRequests.status} = 'approved' THEN 1
+        ELSE 2
+      END`;
+
       const requests = await db
         .select()
         .from(assistanceRequests)
-        .where(isPrivileged ? undefined : eq(assistanceRequests.requestedByUserId, auth.userAccountId))
-        .orderBy(desc(assistanceRequests.createdAt))
-        .limit(150);
+        .where(whereClause)
+        .orderBy(asc(priorityRankExpr), desc(assistanceRequests.createdAt))
+        .limit(effectiveLimit)
+        .offset(offset);
 
       const reasonIds = Array.from(
         new Set(requests.map((r) => r.reasonId).filter((id): id is string => Boolean(id)))
@@ -4508,6 +4834,7 @@ export function createApiRouter(): express.Router {
                 id: attachments.id,
                 fileName: attachments.fileName,
                 mimeType: attachments.mimeType,
+                uploadedByUserId: attachments.uploadedByUserId,
               })
               .from(attachments)
               .where(inArray(attachments.id, voiceAttIds))
@@ -4519,6 +4846,9 @@ export function createApiRouter(): express.Router {
           ...v,
           voiceFileName: meta?.fileName || null,
           voiceMimeType: meta?.mimeType || null,
+          canDeleteVoice: Boolean(
+            meta?.uploadedByUserId && meta.uploadedByUserId === auth.userAccountId
+          ),
         };
       });
 
@@ -4535,14 +4865,19 @@ export function createApiRouter(): express.Router {
           ? await db
               .select({
                 id: attachments.id,
+                entityType: attachments.entityType,
                 entityId: attachments.entityId,
                 fileName: attachments.fileName,
                 mimeType: attachments.mimeType,
                 sizeBytes: attachments.sizeBytes,
+                uploadedByUserId: attachments.uploadedByUserId,
               })
               .from(attachments)
               .where(
-                and(eq(attachments.entityType, 'assistance_request'), inArray(attachments.entityId, reqIds))
+                and(
+                  inArray(attachments.entityType, ['assistance_request', 'assistance_payout']),
+                  inArray(attachments.entityId, reqIds)
+                )
               )
           : [];
 
@@ -4559,10 +4894,31 @@ export function createApiRouter(): express.Router {
         set.add(e.committeeMemberId);
         eligibleByRound.set(e.approvalRoundId, set);
       }
-      const attMap = new Map<string, typeof attList>();
+      const attMap = new Map<
+        string,
+        Array<{
+          id: string;
+          entityType: string;
+          fileName: string;
+          mimeType: string;
+          sizeBytes: number;
+          canDelete: boolean;
+        }>
+      >();
       for (const a of attList) {
         const list = attMap.get(a.entityId) || [];
-        list.push(a);
+        list.push({
+          id: a.id,
+          entityType: a.entityType,
+          fileName: a.fileName,
+          mimeType: a.mimeType,
+          sizeBytes: a.sizeBytes,
+          canDelete: Boolean(
+            a.mimeType.startsWith('audio/') &&
+              a.uploadedByUserId &&
+              a.uploadedByUserId === auth.userAccountId
+          ),
+        });
         attMap.set(a.entityId, list);
       }
 
@@ -4603,7 +4959,18 @@ export function createApiRouter(): express.Router {
         };
       });
 
-      return res.json({ requests: enriched });
+      const totalPages =
+        rawPageSize === 'all' || !rawPageSize
+          ? 1
+          : Math.max(1, Math.ceil(totalCount / effectiveLimit));
+
+      return res.json({
+        requests: enriched,
+        totalCount,
+        page,
+        pageSize: rawPageSize === 'all' || !rawPageSize ? 'all' : effectiveLimit,
+        totalPages,
+      });
     } catch (error) {
       console.error('Fetch assistance requests failed:', error);
       return res.status(500).json({ error: 'Failed to load assistance requests.' });
@@ -4737,7 +5104,7 @@ export function createApiRouter(): express.Router {
         }
 
         if (attachmentData) {
-          await tx.insert(attachments).values({
+          await insertAttachmentRecord(tx, {
             entityType: 'assistance_request',
             entityId: row.id,
             ...attachmentData,
@@ -4746,7 +5113,7 @@ export function createApiRouter(): express.Router {
         }
 
         if (voiceAttachmentData) {
-          await tx.insert(attachments).values({
+          await insertAttachmentRecord(tx, {
             entityType: 'assistance_request',
             entityId: row.id,
             ...voiceAttachmentData,
@@ -4984,20 +5351,27 @@ export function createApiRouter(): express.Router {
           }
 
           if (removeVoiceIds.length > 0 && existing.status !== 'paid') {
-            await tx
+            const deletedVoiceRows = await tx
               .delete(attachments)
               .where(
                 and(
                   eq(attachments.entityType, 'assistance_request'),
                   eq(attachments.entityId, requestId),
+                  eq(attachments.uploadedByUserId, auth.userAccountId),
                   inArray(attachments.id, removeVoiceIds),
                   sql`${attachments.mimeType} LIKE 'audio/%'`
                 )
-              );
+              )
+              .returning({ storageObjectKey: attachments.storageObjectKey });
+            for (const deletedVoice of deletedVoiceRows) {
+              if (deletedVoice.storageObjectKey) {
+                void deleteObjectFromGcs(deletedVoice.storageObjectKey);
+              }
+            }
           }
 
           if (editVoiceData) {
-            await tx.insert(attachments).values({
+            await insertAttachmentRecord(tx, {
               entityType: 'assistance_request',
               entityId: requestId,
               ...editVoiceData,
@@ -5140,15 +5514,12 @@ export function createApiRouter(): express.Router {
           const approvalId = crypto.randomUUID();
           let voiceAttachmentId: string | null = null;
           if (voiceAttachment) {
-            const [insertedVoice] = await tx
-              .insert(attachments)
-              .values({
-                entityType: 'assistance_approval',
-                entityId: approvalId,
-                ...voiceAttachment,
-                uploadedByUserId: auth.userAccountId,
-              })
-              .returning({ id: attachments.id });
+            const insertedVoice = await insertAttachmentRecord(tx, {
+              entityType: 'assistance_approval',
+              entityId: approvalId,
+              ...voiceAttachment,
+              uploadedByUserId: auth.userAccountId,
+            });
             voiceAttachmentId = insertedVoice.id;
           }
 
@@ -5333,6 +5704,25 @@ export function createApiRouter(): express.Router {
           });
         }
 
+        let payoutAttachmentData: ReturnType<typeof validateAttachmentPayload> = null;
+        if (!body.attachment) {
+          return res.status(400).json({
+            error: 'A payout receipt or supporting proof attachment (PNG, JPG, WEBP, or PDF) is required.',
+          });
+        }
+        try {
+          payoutAttachmentData = validateAttachmentPayload(body.attachment);
+        } catch (attErr: any) {
+          return res.status(400).json({
+            error: attErr?.message || 'Invalid payout proof attachment.',
+          });
+        }
+        if (!payoutAttachmentData) {
+          return res.status(400).json({
+            error: 'A payout receipt or supporting proof attachment (PNG, JPG, WEBP, or PDF) is required.',
+          });
+        }
+
         const result = await db.transaction(async (tx) => {
           const locked = await tx.execute(
             sql`SELECT * FROM assistance_requests WHERE id = ${requestId} FOR UPDATE`
@@ -5405,6 +5795,13 @@ export function createApiRouter(): express.Router {
             ],
           });
 
+          const insertedPayoutAttachment = await insertAttachmentRecord(tx, {
+            entityType: 'assistance_payout',
+            entityId: requestId,
+            ...payoutAttachmentData,
+            uploadedByUserId: auth.userAccountId,
+          });
+
           await tx
             .update(assistanceRequests)
             .set({
@@ -5453,6 +5850,7 @@ export function createApiRouter(): express.Router {
               payoutAmount: payoutAmountNum.toFixed(2),
               payoutCurrency,
               payoutReference,
+              payoutAttachmentId: insertedPayoutAttachment.id,
               transactionNumber: posted.transactionNumber,
               remainingApprovedCount: remainingApprovedRow?.count ?? 0,
             },

@@ -2,8 +2,14 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Banknote,
   Check,
+  CheckCheck,
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   Eye,
+  Filter,
   ListChecks,
   MessageSquareText,
   Mic,
@@ -11,6 +17,7 @@ import {
   Plus,
   Power,
   RotateCcw,
+  Search,
   Square,
   Trash2,
   Upload,
@@ -76,10 +83,17 @@ interface AssistanceItem {
       voiceAttachmentId: string | null;
       voiceFileName: string | null;
       voiceMimeType: string | null;
+      canDeleteVoice?: boolean;
       decidedAt: string;
     }>;
   } | null;
-  attachments: Array<{ id: string; fileName: string; mimeType?: string }>;
+  attachments: Array<{
+    id: string;
+    entityType?: string;
+    fileName: string;
+    mimeType?: string;
+    canDelete?: boolean;
+  }>;
 }
 
 interface AttachmentPayload {
@@ -158,11 +172,27 @@ const VoiceNotePlayer: React.FC<{
   );
 };
 
-export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = ({ user, lang }) => {
+function getVoterInitials(name: string): string {
+  const parts = String(name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'CM';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+export const AssistanceView: React.FC<{
+  user: UserSession;
+  lang: Language;
+}> = ({ user, lang }) => {
   const t = translations[lang];
   const isSso = user.authMethod === 'sso';
   const isAdmin = user.roles.includes('admin');
   const canEditRequests = user.roles.some((r) => r === 'admin' || r === 'committee_member');
+  const canSearchAssistance = user.roles.some((r) =>
+    ['admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
+  );
   const isPrivileged = user.roles.some((r) => r !== 'member');
   const canManageReasons = isAdmin && isSso;
   const canExecutePayout = user.roles.some((r) => r === 'treasurer' || r === 'admin') && isSso;
@@ -172,6 +202,28 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  // Search, Filter & Pagination state (Committee & Admin / Privileged)
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [typeFilter, setTypeFilter] = useState('');
+  const [pageSize, setPageSize] = useState<'5' | '10' | 'all'>('5');
+  const [page, setPage] = useState(1);
+  const [totalCount, setTotalCount] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+
+  // Lazy-loaded recordings toggle & inline voice delete state
+  const [expandedRecordingsById, setExpandedRecordingsById] = useState<Record<string, boolean>>({});
+  const [confirmDeleteVoiceId, setConfirmDeleteVoiceId] = useState<string | null>(null);
+  const [deletingVoiceId, setDeletingVoiceId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(searchInput.trim());
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
 
   // Admin Reason Management state
   const [showManageReasons, setShowManageReasons] = useState(false);
@@ -208,6 +260,8 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
   const [payoutAccountCode, setPayoutAccountCode] = useState('1010');
   const [payoutRef, setPayoutRef] = useState('');
   const [payoutOverrideReason, setPayoutOverrideReason] = useState('');
+  const [payoutAttachment, setPayoutAttachment] = useState<AttachmentPayload | null>(null);
+  const [payoutModalError, setPayoutModalError] = useState<string | null>(null);
   const [payoutBusy, setPayoutBusy] = useState(false);
 
   // Admin / Committee Edit Assistance Request modal
@@ -304,23 +358,75 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
     }
   }, [isAdmin]);
 
+  const loadSeqRef = useRef(0);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     try {
-      const res = await apiFetch<{ requests: AssistanceItem[] }>('/api/assistance');
-      setRequests(res.requests);
-      await loadReasons();
+      const params = new URLSearchParams();
+      if (canSearchAssistance) {
+        if (debouncedSearch) params.set('q', debouncedSearch);
+        if (statusFilter) params.set('status', statusFilter);
+        if (typeFilter) params.set('requestType', typeFilter);
+        params.set('pageSize', pageSize);
+        params.set('page', String(page));
+      }
+      const query = params.toString();
+      const res = await apiFetch<{
+        requests: AssistanceItem[];
+        totalCount?: number;
+        page?: number;
+        totalPages?: number;
+      }>(`/api/assistance${query ? `?${query}` : ''}`);
+      if (seq !== loadSeqRef.current) return;
+      setRequests(res.requests || []);
+      setTotalCount(res.totalCount ?? (res.requests?.length || 0));
+      setTotalPages(res.totalPages ?? 1);
     } catch (err: any) {
+      if (seq !== loadSeqRef.current) return;
       setError(err.message || 'Failed to load assistance requests.');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [loadReasons]);
+  }, [
+    canSearchAssistance,
+    debouncedSearch,
+    statusFilter,
+    typeFilter,
+    pageSize,
+    page,
+  ]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    loadReasons();
+  }, [loadReasons]);
+
+  const handleDeleteVoiceAttachment = async (attachmentId: string) => {
+    setDeletingVoiceId(attachmentId);
+    setError(null);
+    setNotice(null);
+    try {
+      await apiFetch(`/api/attachments/${attachmentId}/voice`, {
+        method: 'DELETE',
+      });
+      setConfirmDeleteVoiceId(null);
+      setNotice(t.voiceRecordingDeleted);
+      window.dispatchEvent(new CustomEvent('vwcf:assistance-updated'));
+      await load();
+    } catch (err: any) {
+      setError(err.message || 'Failed to delete voice recording.');
+    } finally {
+      setDeletingVoiceId(null);
+    }
+  };
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -634,10 +740,31 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
     }
   };
 
+  const handlePayoutFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) {
+      setPayoutAttachment(null);
+      return;
+    }
+    try {
+      const encoded = await fileToBase64Attachment(file);
+      setPayoutAttachment(encoded);
+      setPayoutModalError(null);
+    } catch (err: any) {
+      setPayoutModalError(err.message || 'Unable to read attachment.');
+      e.target.value = '';
+    }
+  };
+
   const handlePayoutConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!payoutTarget) return;
+    if (!payoutAttachment) {
+      setPayoutModalError(t.payoutAttachmentMissingError);
+      return;
+    }
     setPayoutBusy(true);
+    setPayoutModalError(null);
     setError(null);
     setNotice(null);
     try {
@@ -651,6 +778,7 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
             accountCode: payoutAccountCode,
             payoutReference: payoutRef,
             overrideReason: payoutOverrideReason,
+            attachment: payoutAttachment,
             idempotencyKey: `payout-${payoutTarget.id}`,
           }),
         }
@@ -659,10 +787,12 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
       setPayoutTarget(null);
       setPayoutRef('');
       setPayoutOverrideReason('');
+      setPayoutAttachment(null);
+      setPayoutModalError(null);
       window.dispatchEvent(new CustomEvent('vwcf:payout-updated'));
       await load();
     } catch (err: any) {
-      setError(err.message || 'Payout failed.');
+      setPayoutModalError(err.message || 'Payout failed.');
     } finally {
       setPayoutBusy(false);
     }
@@ -785,6 +915,129 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
       {error && (
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
           {error}
+        </div>
+      )}
+
+      {/* Search, Priority Filter & Pagination Toolbar (Committee, Admin, Treasurer, Auditor) */}
+      {canSearchAssistance && (
+        <div
+          data-testid="assistance-filter-toolbar"
+          className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
+            <div className="flex items-center gap-2">
+              <Filter className="h-3.5 w-3.5" />
+              <span>{t.allStatusesPriorityFirst}</span>
+            </div>
+            {(searchInput || statusFilter || typeFilter) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchInput('');
+                  setDebouncedSearch('');
+                  setStatusFilter('');
+                  setTypeFilter('');
+                  setPage(1);
+                }}
+                className="text-xs font-medium text-emerald-800 hover:underline dark:text-emerald-400"
+              >
+                {t.clearFilters}
+              </button>
+            )}
+          </div>
+
+          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-12">
+            <div className="relative sm:col-span-6">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                data-testid="assistance-search-input"
+                value={searchInput}
+                onChange={(e) => {
+                  setSearchInput(e.target.value);
+                  setPage(1);
+                }}
+                placeholder={t.assistanceSearchPlaceholder}
+                className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-xs text-slate-900 outline-none focus:border-emerald-800 focus:ring-1 focus:ring-emerald-800 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </div>
+
+            <div className="sm:col-span-3">
+              <select
+                data-testid="assistance-status-filter"
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setPage(1);
+                }}
+                aria-label="Filter by status"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              >
+                <option value="">{t.allStatusesPriorityFirst}</option>
+                <option value="pending">{t.statusPending}</option>
+                <option value="approved">{t.statusApproved}</option>
+                <option value="paid">{t.statusPaid}</option>
+                <option value="rejected">{t.statusRejected}</option>
+                <option value="cancelled">{t.statusCancelled}</option>
+              </select>
+            </div>
+
+            <div className="sm:col-span-3">
+              <select
+                data-testid="assistance-type-filter"
+                value={typeFilter}
+                onChange={(e) => {
+                  setTypeFilter(e.target.value);
+                  setPage(1);
+                }}
+                aria-label="Filter by request type"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              >
+                <option value="">{t.allTypesLabel}</option>
+                <option value="normal">{t.normalRequest}</option>
+                <option value="emergency">{t.emergencyRequest}</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 dark:border-slate-800">
+            <span className="font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-400">
+              {totalCount === 0
+                ? `${t.showingCountOf} 0 ${t.ofTotalLabel} 0`
+                : (() => {
+                    const effectiveSize = pageSize === 'all' ? totalCount : Number(pageSize);
+                    const start = (page - 1) * effectiveSize + 1;
+                    const end = Math.min(page * effectiveSize, totalCount);
+                    return `${t.showingCountOf} ${start}–${end} ${t.ofTotalLabel} ${totalCount}`;
+                  })()}
+            </span>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {t.pageSizeLabel}:
+              </span>
+              <div className="inline-flex rounded-lg bg-slate-100 p-1 dark:bg-slate-950">
+                {(['5', '10', 'all'] as const).map((sz) => (
+                  <button
+                    key={sz}
+                    type="button"
+                    data-testid={`page-size-${sz}`}
+                    onClick={() => {
+                      setPageSize(sz);
+                      setPage(1);
+                    }}
+                    className={`rounded-md px-3 py-1 font-mono text-xs font-medium transition whitespace-nowrap ${
+                      pageSize === sz
+                        ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    {sz === 'all' ? t.pageSizeAll : sz}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1138,94 +1391,102 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
         </div>
       ) : (
         <div className="space-y-4">
-          {requests.map((item) => (
-            <div
-              key={item.id}
-              className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
-            >
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                    <span className="font-mono font-semibold text-slate-900 dark:text-white">
-                      {item.requestNumber}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span className="capitalize">
-                      {item.requestType === 'emergency'
-                        ? `${t.emergencyRequest} (1 approval)`
-                        : `${t.normalRequest} (50%)`}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span>{new Date(item.createdAt).toLocaleDateString()}</span>
-                    {item.publicRequesterName && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>Public req: {item.publicRequesterName}</span>
-                      </>
-                    )}
-                  </div>
-                  <h3 className="mt-1.5 text-base font-semibold text-slate-900 dark:text-white">
-                    {lang === 'ta' && item.beneficiaryNameTa
-                      ? item.beneficiaryNameTa
-                      : item.beneficiaryNameEn}
-                    {item.familyNameEn ? ` · ${item.familyNameEn}` : ''}
-                  </h3>
-                  <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-                    {lang === 'ta' && item.reasonNameTa ? (
-                      <>
-                        <span>{item.reasonNameTa}</span>
-                        {item.reasonNameEn && item.reason.startsWith(`${item.reasonNameEn} — `) && (
-                          <span> — {item.reason.slice(item.reasonNameEn.length + 3)}</span>
-                        )}
-                      </>
-                    ) : (
-                      item.reason
-                    )}
-                  </p>
-                  {item.attachments.some((att) => att.mimeType?.startsWith('audio/')) && (
-                    <div className="mt-3 space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-                      <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                        {t.requestVoiceNoteLabel}
-                      </div>
-                      {item.attachments
-                        .filter((att) => att.mimeType?.startsWith('audio/'))
-                        .map((att) => (
-                          <VoiceNotePlayer
-                            key={att.id}
-                            attachmentId={att.id}
-                            fileName={att.fileName}
-                            label={t.voiceNoteAttached}
-                          />
-                        ))}
+          {requests.map((item) => {
+            const requestVoiceAttachments = item.attachments.filter((att) =>
+              att.mimeType?.startsWith('audio/')
+            );
+            const payoutProofAttachments = item.attachments.filter(
+              (att) => !att.mimeType?.startsWith('audio/') && att.entityType === 'assistance_payout'
+            );
+            const supportingAttachments = item.attachments.filter(
+              (att) => !att.mimeType?.startsWith('audio/') && att.entityType !== 'assistance_payout'
+            );
+            const voteVoiceNotes = (item.round?.votes || []).filter((v) =>
+              Boolean(v.voiceAttachmentId)
+            );
+            const totalRecordingsCount = requestVoiceAttachments.length + voteVoiceNotes.length;
+            const recordingsExpanded = Boolean(expandedRecordingsById[item.id]);
+            const canDeleteOnCard = item.status !== 'paid' && item.status !== 'cancelled';
+
+            return (
+              <div
+                key={item.id}
+                data-testid={`assistance-card-${item.requestNumber}`}
+                className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                      <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                        {item.requestNumber}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="capitalize">
+                        {item.requestType === 'emergency'
+                          ? `${t.emergencyRequest} (1 approval)`
+                          : `${t.normalRequest} (50%)`}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{new Date(item.createdAt).toLocaleDateString()}</span>
+                      {item.publicRequesterName && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>Public req: {item.publicRequesterName}</span>
+                        </>
+                      )}
+                      {requestVoiceAttachments.length > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 font-medium text-emerald-800 dark:text-emerald-400">
+                            <Mic className="h-3 w-3" />
+                            <span>{t.requestVoiceNoteLabel}</span>
+                          </span>
+                        </>
+                      )}
                     </div>
-                  )}
+                    <h3 className="mt-1.5 text-base font-semibold text-slate-900 dark:text-white">
+                      {lang === 'ta' && item.beneficiaryNameTa
+                        ? item.beneficiaryNameTa
+                        : item.beneficiaryNameEn}
+                      {item.familyNameEn ? ` · ${item.familyNameEn}` : ''}
+                    </h3>
+                    <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+                      {lang === 'ta' && item.reasonNameTa ? (
+                        <>
+                          <span>{item.reasonNameTa}</span>
+                          {item.reasonNameEn && item.reason.startsWith(`${item.reasonNameEn} — `) && (
+                            <span> — {item.reason.slice(item.reasonNameEn.length + 3)}</span>
+                          )}
+                        </>
+                      ) : (
+                        item.reason
+                      )}
+                    </p>
+                  </div>
+
+                  <div className="text-right">
+                    <div className="font-mono text-lg font-bold tabular-nums text-slate-900 dark:text-white">
+                      {formatMoney(item.requestedAmount, item.currencyCode)}
+                    </div>
+                    <div className="mt-1">
+                      <StatusText status={item.status} lang={lang} />
+                    </div>
+                  </div>
                 </div>
 
-                <div className="text-right">
-                  <div className="font-mono text-lg font-bold tabular-nums text-slate-900 dark:text-white">
-                    {formatMoney(item.requestedAmount, item.currencyCode)}
-                  </div>
-                  <div className="mt-1">
-                    <StatusText status={item.status} lang={lang} />
-                  </div>
-                </div>
-              </div>
+                {/* Approval Round Progress + Actions */}
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5 text-xs dark:border-slate-800">
+                  <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-slate-400">
+                    {item.round ? (
+                      <span className="font-mono tabular-nums">
+                        {item.round.approvalsCount}/{item.round.requiredApprovals} required ·{' '}
+                        {item.round.eligibleCommitteeCount} voters
+                      </span>
+                    ) : (
+                      <span>Awaiting committee assignment</span>
+                    )}
 
-              {/* Approval Round Progress + Actions */}
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5 text-xs dark:border-slate-800">
-                <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-slate-400">
-                  {item.round ? (
-                    <span className="font-mono">
-                      Votes: {item.round.approvalsCount}/{item.round.requiredApprovals} required (of{' '}
-                      {item.round.eligibleCommitteeCount} frozen voters)
-                    </span>
-                  ) : (
-                    <span>Awaiting committee assignment</span>
-                  )}
-
-                  {item.attachments
-                    .filter((att) => !att.mimeType?.startsWith('audio/'))
-                    .map((att) => (
+                    {supportingAttachments.map((att) => (
                       <button
                         key={att.id}
                         type="button"
@@ -1238,135 +1499,395 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
                       </button>
                     ))}
 
-                  {item.status === 'paid' && item.payoutReference && (
-                    <span className="font-mono text-emerald-800 dark:text-emerald-400">
-                      {formatMoney(item.payoutAmount, item.payoutCurrencyCode || 'INR')} · {item.payoutReference}
-                    </span>
-                  )}
-                </div>
+                    {payoutProofAttachments.map((att) => (
+                      <button
+                        key={att.id}
+                        type="button"
+                        data-testid={`payout-proof-btn-${att.id}`}
+                        onClick={() => setPreviewAtt({ id: att.id, fileName: att.fileName })}
+                        title={`${t.payoutProofLabel}: ${att.fileName}`}
+                        className="inline-flex min-h-[32px] items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-[11px] font-medium text-emerald-900 hover:bg-emerald-100/70 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+                      >
+                        <Eye className="h-3.5 w-3.5 shrink-0" />
+                        <span>{t.payoutProofLabel}</span>
+                      </button>
+                    ))}
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {isSso &&
-                    item.status === 'pending_approval' &&
-                    item.round?.isEligibleVoter &&
-                    !item.round.hasVoted && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            clearVoiceRecording();
-                            setVoteMode('text');
-                            setVoteTarget({ item, decision: 'approved' });
-                            setVoteComment('');
-                          }}
-                          title={t.approve}
-                          aria-label={t.approve}
-                          className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-800 text-white hover:bg-emerald-900"
-                        >
-                          <Check className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            clearVoiceRecording();
-                            setVoteMode('text');
-                            setVoteTarget({ item, decision: 'rejected' });
-                            setVoteComment('');
-                          }}
-                          title={t.reject}
-                          aria-label={t.reject}
-                          className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-red-200 text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
-                        >
-                          <X className="h-4 w-4" />
-                        </button>
-                      </>
+                    {item.status === 'paid' && item.payoutReference && (
+                      <span className="font-mono text-emerald-800 dark:text-emerald-400">
+                        {formatMoney(item.payoutAmount, item.payoutCurrencyCode || 'INR')} ·{' '}
+                        {item.payoutReference}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {isSso &&
+                      item.status === 'pending_approval' &&
+                      item.round?.isEligibleVoter &&
+                      !item.round.hasVoted && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              clearVoiceRecording();
+                              setVoteMode('text');
+                              setVoteTarget({ item, decision: 'approved' });
+                              setVoteComment('');
+                            }}
+                            title={t.approve}
+                            aria-label={t.approve}
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-800 text-white hover:bg-emerald-900"
+                          >
+                            <Check className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              clearVoiceRecording();
+                              setVoteMode('text');
+                              setVoteTarget({ item, decision: 'rejected' });
+                              setVoteComment('');
+                            }}
+                            title={t.reject}
+                            aria-label={t.reject}
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-red-200 text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        </>
+                      )}
+
+                    {item.status === 'approved' && canExecutePayout && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPayoutTarget(item);
+                          setPayoutAmount(item.requestedAmount);
+                          setPayoutCurrency(item.currencyCode);
+                          setPayoutAccountCode(item.currencyCode === 'AED' ? '1030' : '1010');
+                          setPayoutRef('');
+                          setPayoutOverrideReason('');
+                          setPayoutAttachment(null);
+                          setPayoutModalError(null);
+                        }}
+                        title={t.payout}
+                        aria-label={t.payout}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-emerald-700"
+                      >
+                        <Banknote className="h-4 w-4" />
+                      </button>
                     )}
 
-                  {item.status === 'approved' && canExecutePayout && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPayoutTarget(item);
-                        setPayoutAmount(item.requestedAmount);
-                        setPayoutCurrency(item.currencyCode);
-                        setPayoutAccountCode(item.currencyCode === 'AED' ? '1030' : '1010');
-                        setPayoutRef('');
-                      }}
-                      title={t.payout}
-                      aria-label={t.payout}
-                      className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-emerald-700"
-                    >
-                      <Banknote className="h-4 w-4" />
-                    </button>
-                  )}
-
-                  {canEditRequests && isSso && item.status !== 'cancelled' && (
-                    <button
-                      type="button"
-                      onClick={() => openEditAssistanceModal(item)}
-                      title={t.editAssistanceRequest}
-                      aria-label={t.editAssistanceRequest}
-                      className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                    >
-                      <Pencil className="h-4 w-4" />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Chronological Committee Reviews, Comments & Voice Notes */}
-              {item.round && (
-                <div className="mt-4 border-t border-slate-100 pt-3.5 dark:border-slate-800">
-                  <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    {t.committeeReviewsTitle}
+                    {canEditRequests && isSso && item.status !== 'cancelled' && (
+                      <button
+                        type="button"
+                        onClick={() => openEditAssistanceModal(item)}
+                        title={t.editAssistanceRequest}
+                        aria-label={t.editAssistanceRequest}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                    )}
                   </div>
-                  {item.round.votes.length === 0 ? (
-                    <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-                      {t.noCommitteeVotesYet}
-                    </p>
-                  ) : (
-                    <div className="mt-2.5 space-y-2.5">
-                      {item.round.votes.map((v) => (
-                        <div
-                          key={v.id}
-                          className="rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950/60"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-semibold text-slate-900 dark:text-white">
-                                {lang === 'ta' && v.memberNameTa ? v.memberNameTa : v.memberNameEn}
+                </div>
+
+                {/* WhatsApp-Style Committee Votes & Lazy-Loaded Recordings */}
+                {(item.round || totalRecordingsCount > 0) && (
+                  <div
+                    data-testid="whatsapp-votes-section"
+                    className="mt-4 border-t border-slate-100 pt-3.5 dark:border-slate-800"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-3 text-xs">
+                        <span className="font-semibold text-slate-700 dark:text-slate-200">
+                          {t.committeeReviewsTitle}
+                        </span>
+                        {item.round && (
+                          <div className="flex flex-wrap items-center gap-2.5 font-mono text-[11px] tabular-nums">
+                            <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
+                              <CheckCheck className="h-3.5 w-3.5" />
+                              <span>
+                                {t.approvedVotesLabel} ({item.round.approvalsCount})
                               </span>
-                              <span aria-hidden="true" className="text-slate-400">
-                                ·
+                            </span>
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                              ·
+                            </span>
+                            <span className="inline-flex items-center gap-1 font-semibold text-rose-700 dark:text-rose-400">
+                              <XCircle className="h-3.5 w-3.5" />
+                              <span>
+                                {t.rejectedVotesLabel} ({item.round.rejectionsCount})
                               </span>
-                              <StatusText status={v.decision} lang={lang} />
-                            </div>
-                            <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                              {new Date(v.decidedAt).toLocaleString()}
                             </span>
                           </div>
-                          {v.comments && (
-                            <p className="mt-1.5 whitespace-pre-wrap text-xs text-slate-700 dark:text-slate-300">
-                              {v.comments}
-                            </p>
+                        )}
+                      </div>
+
+                      {totalRecordingsCount > 0 && (
+                        <button
+                          type="button"
+                          data-testid="more-recordings-btn"
+                          onClick={() =>
+                            setExpandedRecordingsById((prev) => ({
+                              ...prev,
+                              [item.id]: !prev[item.id],
+                            }))
+                          }
+                          aria-expanded={recordingsExpanded}
+                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-100 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                        >
+                          <Mic className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
+                          <span>
+                            {recordingsExpanded
+                              ? t.hideRecordingsLabel
+                              : `${t.moreRecordingsLabel} (${totalRecordingsCount})`}
+                          </span>
+                          {recordingsExpanded ? (
+                            <ChevronUp className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5" />
                           )}
-                          {v.voiceAttachmentId && (
-                            <div className="mt-2">
+                        </button>
+                      )}
+                    </div>
+
+                    {item.round && item.round.votes.length === 0 ? (
+                      <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                        {t.noCommitteeVotesYet}
+                      </p>
+                    ) : item.round ? (
+                      <div className="mt-2.5 space-y-2 rounded-xl bg-slate-100/70 p-3 dark:bg-slate-950/70">
+                        {item.round.votes.map((v) => {
+                          const isApproved = v.decision === 'approved';
+                          const displayName =
+                            lang === 'ta' && v.memberNameTa ? v.memberNameTa : v.memberNameEn;
+                          return (
+                            <div
+                              key={v.id}
+                              data-testid={`whatsapp-vote-${v.id}`}
+                              className={`flex items-start gap-2.5 ${
+                                isApproved ? 'justify-start' : 'justify-end'
+                              }`}
+                            >
+                              {isApproved && (
+                                <span
+                                  aria-hidden="true"
+                                  className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-800 text-[10px] font-bold text-white"
+                                >
+                                  {getVoterInitials(displayName)}
+                                </span>
+                              )}
+                              <div
+                                className={`max-w-[88%] rounded-2xl border px-3.5 py-2 text-xs shadow-xs sm:max-w-[78%] ${
+                                  isApproved
+                                    ? 'rounded-tl-sm border-emerald-200/80 bg-emerald-50/95 text-slate-900 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-slate-100'
+                                    : 'rounded-tr-sm border-rose-200/80 bg-rose-50/95 text-slate-900 dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-slate-100'
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-semibold">{displayName}</span>
+                                  <span
+                                    className={`inline-flex items-center gap-0.5 font-semibold ${
+                                      isApproved
+                                        ? 'text-emerald-800 dark:text-emerald-400'
+                                        : 'text-rose-700 dark:text-rose-400'
+                                    }`}
+                                  >
+                                    {isApproved ? (
+                                      <CheckCheck className="h-3.5 w-3.5" />
+                                    ) : (
+                                      <XCircle className="h-3.5 w-3.5" />
+                                    )}
+                                    <span>
+                                      {isApproved ? t.approvedVotesLabel : t.rejectedVotesLabel}
+                                    </span>
+                                  </span>
+                                </div>
+                                {v.comments && (
+                                  <p className="mt-1 whitespace-pre-wrap text-xs text-slate-700 dark:text-slate-300">
+                                    {v.comments}
+                                  </p>
+                                )}
+                                <div className="mt-1 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
+                                  {v.voiceAttachmentId ? (
+                                    <span className="inline-flex items-center gap-1 font-sans text-[11px] font-medium text-emerald-800 dark:text-emerald-400">
+                                      <Mic className="h-3 w-3" />
+                                      <span>{v.voiceFileName || t.voiceNoteAttached}</span>
+                                    </span>
+                                  ) : (
+                                    <span />
+                                  )}
+                                  <span>{new Date(v.decidedAt).toLocaleString()}</span>
+                                </div>
+                              </div>
+                              {!isApproved && (
+                                <span
+                                  aria-hidden="true"
+                                  className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-rose-700 text-[10px] font-bold text-white"
+                                >
+                                  {getVoterInitials(displayName)}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+
+                    {/* Lazy-loaded recordings panel: ONLY mounted when user clicks "More" */}
+                    {recordingsExpanded && totalRecordingsCount > 0 && (
+                      <div
+                        data-testid="lazy-recordings-panel"
+                        className="mt-3 space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 dark:border-slate-800 dark:bg-slate-950/60"
+                      >
+                        {requestVoiceAttachments.map((att) => (
+                          <div
+                            key={att.id}
+                            data-testid={`voice-row-${att.id}`}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900"
+                          >
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                                {t.requestVoiceNoteLabel} · {att.fileName}
+                              </div>
                               <VoiceNotePlayer
-                                attachmentId={v.voiceAttachmentId}
-                                fileName={v.voiceFileName}
+                                attachmentId={att.id}
+                                fileName={att.fileName}
                                 label={t.voiceNoteAttached}
                               />
                             </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
+                            {att.canDelete && canDeleteOnCard && (
+                              <div className="flex items-center gap-1.5">
+                                {confirmDeleteVoiceId === att.id ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      data-testid={`confirm-delete-voice-${att.id}`}
+                                      disabled={deletingVoiceId === att.id}
+                                      onClick={() => void handleDeleteVoiceAttachment(att.id)}
+                                      className="inline-flex min-h-[32px] items-center gap-1 rounded-md bg-red-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-800 disabled:opacity-60"
+                                    >
+                                      {deletingVoiceId === att.id ? t.loading : t.deleteLabel}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteVoiceId(null)}
+                                      className="inline-flex min-h-[32px] items-center rounded-md border border-slate-300 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                                    >
+                                      {t.cancel}
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    data-testid={`delete-voice-btn-${att.id}`}
+                                    onClick={() => setConfirmDeleteVoiceId(att.id)}
+                                    className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-red-200 px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                    <span>{t.deleteVoiceRecording}</span>
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+
+                        {voteVoiceNotes.map((v) => {
+                          const attId = v.voiceAttachmentId!;
+                          const voterName =
+                            lang === 'ta' && v.memberNameTa ? v.memberNameTa : v.memberNameEn;
+                          return (
+                            <div
+                              key={`vote-voice-${attId}`}
+                              data-testid={`voice-row-${attId}`}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900"
+                            >
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                                  {voterName} · {v.voiceFileName || t.voiceNoteAttached}
+                                </div>
+                                <VoiceNotePlayer
+                                  attachmentId={attId}
+                                  fileName={v.voiceFileName}
+                                  label={t.voiceNoteAttached}
+                                />
+                              </div>
+                              {v.canDeleteVoice && canDeleteOnCard && (
+                                <div className="flex items-center gap-1.5">
+                                  {confirmDeleteVoiceId === attId ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        data-testid={`confirm-delete-voice-${attId}`}
+                                        disabled={deletingVoiceId === attId}
+                                        onClick={() => void handleDeleteVoiceAttachment(attId)}
+                                        className="inline-flex min-h-[32px] items-center gap-1 rounded-md bg-red-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-800 disabled:opacity-60"
+                                      >
+                                        {deletingVoiceId === attId ? t.loading : t.deleteLabel}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteVoiceId(null)}
+                                        className="inline-flex min-h-[32px] items-center rounded-md border border-slate-300 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                                      >
+                                        {t.cancel}
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      data-testid={`delete-voice-btn-${attId}`}
+                                      onClick={() => setConfirmDeleteVoiceId(attId)}
+                                      className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-red-200 px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                      <span>{t.deleteVoiceRecording}</span>
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
+          {/* Pagination Footer */}
+          {canSearchAssistance && pageSize !== 'all' && totalPages > 1 && (
+            <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-900">
+              <button
+                type="button"
+                data-testid="assistance-pagination-prev"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-45 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                <span>{t.prevPage}</span>
+              </button>
+              <span className="font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300">
+                {page} / {totalPages}
+              </span>
+              <button
+                type="button"
+                data-testid="assistance-pagination-next"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-45 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <span>{t.nextPage}</span>
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
             </div>
-          ))}
+          )}
         </div>
       )}
 
@@ -1634,6 +2155,31 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
                 </div>
               )}
 
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {t.payoutAttachmentLabel} *
+                </label>
+                <label className="mt-1 flex min-w-0 cursor-pointer items-center gap-2 overflow-hidden rounded-lg border border-dashed border-slate-300 px-3 py-2.5 text-xs text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800">
+                  <Upload className="h-4 w-4 shrink-0" />
+                  <span className="truncate">
+                    {payoutAttachment ? payoutAttachment.fileName : t.attachment}
+                  </span>
+                  <input
+                    type="file"
+                    data-testid="payout-attachment-input"
+                    accept="image/png,image/jpeg,image/webp,application/pdf,.png,.jpg,.jpeg,.webp,.pdf"
+                    onChange={handlePayoutFile}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              {payoutModalError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                  {payoutModalError}
+                </div>
+              )}
+
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
                 Review: Posting irreversible ledger debit of{' '}
                 <strong className="font-mono">
@@ -1646,7 +2192,11 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setPayoutTarget(null)}
+                onClick={() => {
+                  setPayoutTarget(null);
+                  setPayoutAttachment(null);
+                  setPayoutModalError(null);
+                }}
                 className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
               >
                 {t.cancel}
@@ -1843,7 +2393,7 @@ export const AssistanceView: React.FC<{ user: UserSession; lang: Language }> = (
                             fileName={att.fileName}
                             label={t.voiceNoteAttached}
                           />
-                          {editTarget.status !== 'paid' && (
+                          {editTarget.status !== 'paid' && att.canDelete && (
                             <button
                               type="button"
                               onClick={() =>

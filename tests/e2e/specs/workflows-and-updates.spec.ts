@@ -1,8 +1,16 @@
 import 'dotenv/config';
 import { expect, test } from '@playwright/test';
-import { sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../../src/db/index.ts';
-import { rateLimitBuckets } from '../../../src/db/schema.ts';
+import {
+  approvalEligibleMembers,
+  approvalRounds,
+  assistanceApprovals,
+  assistanceRequests,
+  attachments,
+  rateLimitBuckets,
+  siteSettings,
+} from '../../../src/db/schema.ts';
 import { AuthDriver } from '../drivers/AuthDriver';
 import { GovernanceDriver } from '../drivers/GovernanceDriver';
 import { LandingDriver } from '../drivers/LandingDriver';
@@ -239,7 +247,56 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
       .first();
     await expect(urgentCard).toContainText(/Urgent \(1 approval\)/i);
     await expect(urgentCard).toContainText(/Voice Explanation for Approval/i);
+
+    // Lazy load: audio must NOT be mounted or fetched until user clicks "More"
+    await expect(urgentCard.locator('audio')).toHaveCount(0);
+    const lazyAttRequests: string[] = [];
+    const onRequest = (req: import('@playwright/test').Request) => {
+      if (req.url().includes('/api/attachments/')) {
+        lazyAttRequests.push(req.url());
+      }
+    };
+    page.on('request', onRequest);
+
+    const moreBtn = urgentCard.getByTestId('more-recordings-btn');
+    await expect(moreBtn).toBeVisible();
+    await moreBtn.click();
     await expect(urgentCard.locator('audio')).toBeVisible({ timeout: 10_000 });
+    expect(lazyAttRequests.length).toBeGreaterThanOrEqual(1);
+    page.off('request', onRequest);
+
+    // Creator (COMMITTEE_USER) sees Delete Recording button; another user (ADMIN_USER) is blocked (403)
+    const deleteVoiceBtn = urgentCard.locator('[data-testid^="delete-voice-btn-"]').first();
+    await expect(deleteVoiceBtn).toBeVisible();
+    const voiceAttIdMatch = (await deleteVoiceBtn.getAttribute('data-testid'))?.replace(
+      'delete-voice-btn-',
+      ''
+    );
+    expect(voiceAttIdMatch).toBeTruthy();
+
+    const adminDeleteAttempt = await page.evaluate(
+      async ({ admUser, admPass, attId }) => {
+        const loginRes = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: admUser, password: admPass }),
+        });
+        const { token } = await loginRes.json();
+        const delRes = await fetch(`/api/attachments/${attId}/voice`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        return { status: delRes.status };
+      },
+      { admUser: ADMIN_USER, admPass: ADMIN_PASS, attId: voiceAttIdMatch! }
+    );
+    expect(adminDeleteAttempt.status).toBe(403);
+
+    // Creator deletes their own voice recording via UI confirmation
+    await deleteVoiceBtn.click();
+    await urgentCard.getByTestId(`confirm-delete-voice-${voiceAttIdMatch}`).click();
+    await expect(page.getByText(/Voice recording deleted/i)).toBeVisible({ timeout: 10_000 });
+    await expect(urgentCard.getByTestId('more-recordings-btn')).toHaveCount(0);
 
     await auth.signOut();
   });
@@ -495,5 +552,334 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
     });
 
     await auth.signOut();
+  });
+
+  test('admin can enable/disable public assistance request form and API enforces disabled state', async ({
+    page,
+  }) => {
+    expect(ADMIN_USER).toBeTruthy();
+    expect(ADMIN_PASS).toBeTruthy();
+
+    const auth = new AuthDriver(page);
+    const gov = new GovernanceDriver(page);
+    const landing = new LandingDriver(page);
+
+    try {
+      // Elevate browser /api/auth/me authMethod for UI testing and persist toggle directly in Postgres
+      await page.route('**/api/auth/me', async (route) => {
+        const response = await route.fetch();
+        const json = await response.json();
+        if (json?.user) {
+          json.user.authMethod = 'sso';
+        }
+        await route.fulfill({ response, json });
+      });
+
+      await page.route('**/api/admin/site-config', async (route) => {
+        if (route.request().method() === 'PUT') {
+          const payload = route.request().postDataJSON();
+          const enabled = payload?.publicAssistanceEnabled !== false;
+          await db.update(siteSettings).set({ publicAssistanceEnabled: enabled });
+          const [row] = await db.select().from(siteSettings).limit(1);
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ config: row }),
+          });
+          return;
+        }
+        await route.continue();
+      });
+
+      await auth.signInWithUsername(ADMIN_USER, ADMIN_PASS);
+      await auth.expectAuthenticatedDashboard();
+
+      // Confirm public assistance toggle is NOT shown under Assistance tab
+      await gov.openSidebarTab('Assistance');
+      await expect(page.getByTestId('toggle-public-assistance-btn')).toHaveCount(0);
+
+      // Admin enables/disables public assistance exclusively from Landing Page settings
+      await gov.openSidebarTab('Landing Page');
+      const landingCheckbox = page.getByTestId('landing-public-assistance-checkbox');
+      await expect(landingCheckbox).toBeVisible();
+      await expect(landingCheckbox).toBeChecked();
+      await landingCheckbox.uncheck();
+      await expect(landingCheckbox).not.toBeChecked();
+      await page.getByRole('button', { name: /^Save$/i }).click();
+      await expect(page.getByText(/Landing page updated/i)).toBeVisible();
+
+      await auth.signOut();
+
+      // Unauthenticated landing page hides Assistance Request nav while keeping Track Request visible
+      await landing.goto();
+      await expect(
+        page.locator('header button:visible').filter({ hasText: /^(Assistance Request|உதவி கோரிக்கை)$/ })
+      ).toHaveCount(0);
+      await expect(
+        page.locator('header button:visible').filter({ hasText: /^(Track Request|நிலை அறிக்கை)$/ })
+      ).toHaveCount(1);
+
+      // Direct API call to POST /api/public/assistance fails with 403 PUBLIC_ASSISTANCE_DISABLED
+      const blockedRes = await page.request.post('/api/public/assistance', {
+        data: {
+          publicRequesterName: 'Blocked Visitor',
+          beneficiaryNameEn: 'Blocked Beneficiary',
+          requestedAmount: 500,
+          currencyCode: 'INR',
+          reason: 'Should be disabled',
+        },
+      });
+      expect(blockedRes.status()).toBe(403);
+      const blockedJson = await blockedRes.json();
+      expect(blockedJson.code).toBe('PUBLIC_ASSISTANCE_DISABLED');
+
+      // Re-enable public assistance and verify UI form returns
+      await db.update(siteSettings).set({ publicAssistanceEnabled: true });
+      await landing.goto();
+      await expect(
+        page.locator('header button:visible').filter({ hasText: /^(Assistance Request|உதவி கோரிக்கை)$/ }).first()
+      ).toBeVisible();
+    } finally {
+      await db.update(siteSettings).set({ publicAssistanceEnabled: true });
+    }
+  });
+
+  test('assistance search prioritizes pending requests, supports status/generic search + 5/10/All pagination, WhatsApp votes + lazy-load recordings, and requires payout attachment', async ({
+    page,
+  }) => {
+    expect(COMMITTEE_USER).toBeTruthy();
+    expect(COMMITTEE_PASS).toBeTruthy();
+    expect(COMMITTEE_MEMBER_ID).toBeTruthy();
+    expect(TREASURER_USER).toBeTruthy();
+    expect(TREASURER_PASS).toBeTruthy();
+
+    const suffix = Date.now().toString(36).toUpperCase();
+    const createdReqIds: string[] = [];
+    const createdRoundIds: string[] = [];
+    const createdVoteIds: string[] = [];
+    const createdAttIds: string[] = [];
+
+    try {
+      const now = Date.now();
+      const seedSpecs = [
+        { num: `REQ-E2E-P1-${suffix}`, ben: `E2E Pending Alpha ${suffix}`, status: 'pending_approval', type: 'normal', offsetMs: -100_000 },
+        { num: `REQ-E2E-P2-${suffix}`, ben: `E2E Pending Beta ${suffix}`, status: 'pending_approval', type: 'emergency', offsetMs: -90_000 },
+        { num: `REQ-E2E-P3-${suffix}`, ben: `E2E Pending Gamma ${suffix}`, status: 'pending_approval', type: 'normal', offsetMs: -80_000 },
+        { num: `REQ-E2E-AP-${suffix}`, ben: `E2E Approved Ready ${suffix}`, status: 'approved', type: 'normal', offsetMs: -10_000 },
+        { num: `REQ-E2E-PD1-${suffix}`, ben: `E2E Searchable Paid Elder ${suffix}`, status: 'paid', type: 'normal', offsetMs: -5_000 },
+        { num: `REQ-E2E-PD2-${suffix}`, ben: `E2E Paid Second ${suffix}`, status: 'paid', type: 'normal', offsetMs: -4_000 },
+        { num: `REQ-E2E-RJ-${suffix}`, ben: `E2E Rejected Case ${suffix}`, status: 'rejected', type: 'normal', offsetMs: -1_000 },
+      ];
+
+      for (const spec of seedSpecs) {
+        const [reqRow] = await db
+          .insert(assistanceRequests)
+          .values({
+            requestNumber: spec.num,
+            publicRequesterName: 'E2E Search Suite',
+            beneficiaryNameEn: spec.ben,
+            requestedAmount: '750.00',
+            currencyCode: 'INR',
+            reason: `E2E Test Case ${spec.num}`,
+            requestType: spec.type,
+            status: spec.status,
+            createdAt: new Date(now + spec.offsetMs),
+            updatedAt: new Date(now + spec.offsetMs),
+          })
+          .returning();
+        createdReqIds.push(reqRow.id);
+
+        if (spec.status === 'rejected') {
+          const [roundRow] = await db
+            .insert(approvalRounds)
+            .values({
+              assistanceRequestId: reqRow.id,
+              eligibleCommitteeCount: 2,
+              requiredApprovals: 1,
+              approvalType: 'normal',
+              closedAt: new Date(),
+            })
+            .returning();
+          createdRoundIds.push(roundRow.id);
+
+          await db.insert(approvalEligibleMembers).values({
+            approvalRoundId: roundRow.id,
+            committeeMemberId: COMMITTEE_MEMBER_ID,
+          });
+
+          const [voteApp] = await db
+            .insert(assistanceApprovals)
+            .values({
+              approvalRoundId: roundRow.id,
+              committeeMemberId: COMMITTEE_MEMBER_ID,
+              decision: 'approved',
+              comments: 'Initial support comment',
+            })
+            .returning();
+          createdVoteIds.push(voteApp.id);
+
+          const [otherMember] = await db
+            .select({ id: sql<string>`id` })
+            .from(sql`members`)
+            .where(sql`id <> ${COMMITTEE_MEMBER_ID}`)
+            .limit(1);
+
+          if (otherMember) {
+            const [voteRej] = await db
+              .insert(assistanceApprovals)
+              .values({
+                approvalRoundId: roundRow.id,
+                committeeMemberId: otherMember.id,
+                decision: 'rejected',
+                comments: 'Insufficient documents',
+              })
+              .returning();
+            createdVoteIds.push(voteRej.id);
+
+            const webmBase64 = Buffer.from([
+              0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x00,
+            ]).toString('base64');
+            const [voiceAtt] = await db
+              .insert(attachments)
+              .values({
+                entityType: 'assistance_approval',
+                entityId: voteRej.id,
+                fileName: 'vote-reject-note.webm',
+                mimeType: 'audio/webm',
+                sizeBytes: 10,
+                fileDataBase64: webmBase64,
+              })
+              .returning();
+            createdAttIds.push(voiceAtt.id);
+            await db
+              .update(assistanceApprovals)
+              .set({ voiceAttachmentId: voiceAtt.id })
+              .where(eq(assistanceApprovals.id, voteRej.id));
+          }
+        }
+      }
+
+      const auth = new AuthDriver(page);
+      const gov = new GovernanceDriver(page);
+
+      // 1. Committee user checks priority order, 5/10/All pagination, search, WhatsApp votes & lazy-load recordings
+      await auth.signInWithUsername(COMMITTEE_USER, COMMITTEE_PASS);
+      await auth.expectAuthenticatedDashboard();
+      await gov.openSidebarTab('Assistance');
+
+      await expect(page.getByTestId('assistance-filter-toolbar')).toBeVisible();
+      // Default page size is 5 -> at most 5 cards rendered on page 1
+      await expect(page.locator('[data-testid^="assistance-card-"]')).toHaveCount(5);
+
+      // Priority to pending: first 3 cards on page 1 must be pending requests despite older timestamps
+      const firstThreeTexts = await page
+        .locator('[data-testid^="assistance-card-"]')
+        .evaluateAll((els) => els.slice(0, 3).map((e) => e.textContent || ''));
+      for (const txt of firstThreeTexts) {
+        expect(txt).toMatch(/Pending/i);
+      }
+
+      // Pagination Next & Page Size 10 / All
+      await page.getByTestId('assistance-pagination-next').click();
+      await expect(page.getByText(/^2 \/ /)).toBeVisible();
+      await page.getByTestId('page-size-10').click();
+      await expect(async () => {
+        expect(await page.locator('[data-testid^="assistance-card-"]').count()).toBeGreaterThanOrEqual(7);
+      }).toPass({ timeout: 10_000 });
+      await page.getByTestId('page-size-all').click();
+      await expect(async () => {
+        expect(await page.locator('[data-testid^="assistance-card-"]').count()).toBeGreaterThanOrEqual(7);
+      }).toPass({ timeout: 10_000 });
+
+      // Filter by Rejected -> inspect WhatsApp-style votes & lazy-loaded vote recording
+      await page.getByTestId('assistance-status-filter').selectOption('rejected');
+      const rejectedCard = page.getByTestId(`assistance-card-REQ-E2E-RJ-${suffix}`);
+      await expect(rejectedCard).toBeVisible();
+      await expect(rejectedCard.getByTestId('whatsapp-votes-section')).toContainText(/Approved \(1\)/i);
+      await expect(rejectedCard.getByTestId('whatsapp-votes-section')).toContainText(/Rejected \(1\)/i);
+      await expect(rejectedCard.getByText('Initial support comment')).toBeVisible();
+      await expect(rejectedCard.getByText('Insufficient documents')).toBeVisible();
+
+      // Recordings lazy-loaded only on clicking More
+      await expect(rejectedCard.locator('audio')).toHaveCount(0);
+      await rejectedCard.getByTestId('more-recordings-btn').click();
+      await expect(rejectedCard.locator('audio')).toBeVisible({ timeout: 10_000 });
+
+      // Clear filter and test generic search
+      await page.getByRole('button', { name: 'Clear' }).click();
+      await page.getByTestId('assistance-search-input').fill(`Searchable Paid Elder ${suffix}`);
+      await expect(page.getByTestId(`assistance-card-REQ-E2E-PD1-${suffix}`)).toBeVisible({
+        timeout: 10_000,
+      });
+      await expect(page.getByTestId(`assistance-card-REQ-E2E-RJ-${suffix}`)).toHaveCount(0);
+
+      await auth.signOut();
+
+      // 2. Treasurer payout modal enforces mandatory receipt attachment before submitting
+      let payoutPostedPayload: any = null;
+      await page.route('**/api/auth/me', async (route) => {
+        const response = await route.fetch();
+        const json = await response.json();
+        if (json?.user) {
+          json.user.authMethod = 'sso';
+        }
+        await route.fulfill({ response, json });
+      });
+      await page.route(`**/api/assistance/${createdReqIds[3]}/payout`, async (route) => {
+        payoutPostedPayload = route.request().postDataJSON();
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ transactionNumber: 'TXN-E2E-PROOF' }),
+        });
+      });
+
+      await auth.signInWithUsername(TREASURER_USER, TREASURER_PASS);
+      await auth.expectAuthenticatedDashboard();
+      await gov.openSidebarTab('Assistance');
+
+      await page.getByTestId('assistance-status-filter').selectOption('approved');
+      const approvedCard = page.getByTestId(`assistance-card-REQ-E2E-AP-${suffix}`);
+      await expect(approvedCard).toBeVisible();
+      await approvedCard.getByRole('button', { name: 'Execute Payout' }).click();
+
+      await page.getByPlaceholder('NEFT / UPI / Voucher Reference').fill(`VCH-${suffix}`);
+      // Attempt submit WITHOUT uploading attachment -> blocked in UI with error message
+      await page.getByRole('button', { name: /Confirm & Post Payout/i }).click();
+      await expect(
+        page.getByText(/Please upload a payout receipt or supporting proof document/i)
+      ).toBeVisible();
+      expect(payoutPostedPayload).toBeNull();
+
+      // Attach valid PNG receipt and confirm payout
+      const pngBuffer = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+      await page.getByTestId('payout-attachment-input').setInputFiles({
+        name: 'payout-receipt.png',
+        mimeType: 'image/png',
+        buffer: pngBuffer,
+      });
+      await expect(page.getByText('payout-receipt.png')).toBeVisible();
+      await page.getByRole('button', { name: /Confirm & Post Payout/i }).click();
+      await expect(page.getByText(/Assistance payout executed and posted \(TXN-E2E-PROOF\)/i)).toBeVisible({
+        timeout: 10_000,
+      });
+      expect(payoutPostedPayload?.attachment?.fileName).toBe('payout-receipt.png');
+      expect(payoutPostedPayload?.attachment?.mimeType).toBe('image/png');
+
+      await auth.signOut();
+    } finally {
+      if (createdAttIds.length > 0) {
+        await db.delete(attachments).where(inArray(attachments.id, createdAttIds));
+      }
+      if (createdVoteIds.length > 0) {
+        await db.delete(assistanceApprovals).where(inArray(assistanceApprovals.id, createdVoteIds));
+      }
+      if (createdRoundIds.length > 0) {
+        await db.delete(approvalRounds).where(inArray(approvalRounds.id, createdRoundIds));
+      }
+      if (createdReqIds.length > 0) {
+        await db.delete(assistanceRequests).where(inArray(assistanceRequests.id, createdReqIds));
+      }
+    }
   });
 });

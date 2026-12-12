@@ -20,8 +20,9 @@ export const createPool = () => {
       ? new Pool({
           connectionString: process.env.DATABASE_URL,
           ssl,
-          max: Number(process.env.SQL_POOL_MAX) || 10,
+          max: Number(process.env.SQL_POOL_MAX) || 3,
           connectionTimeoutMillis: 15000,
+          idleTimeoutMillis: 30000,
         })
       : new Pool({
           host,
@@ -30,12 +31,18 @@ export const createPool = () => {
           password: process.env.SQL_PASSWORD || process.env.SQL_ADMIN_PASSWORD,
           database: process.env.SQL_DB_NAME,
           ssl,
-          max: Number(process.env.SQL_POOL_MAX) || 10,
+          max: Number(process.env.SQL_POOL_MAX) || 3,
           connectionTimeoutMillis: 15000,
+          idleTimeoutMillis: 30000,
         });
 
-    global._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle SQL pool client:', err);
+    global._postgresPool.on('error', (err, client) => {
+      console.warn('PostgreSQL idle client connection terminated unexpectedly:', err?.message || err);
+      if (client && typeof client.release === 'function') {
+        try {
+          client.release(true);
+        } catch {}
+      }
     });
   }
   return global._postgresPool;

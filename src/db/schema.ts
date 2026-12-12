@@ -163,7 +163,8 @@ export const attachments = pgTable(
     fileName: text('file_name').notNull(),
     mimeType: text('mime_type').notNull(),
     sizeBytes: integer('size_bytes').notNull(),
-    fileDataBase64: text('file_data_base64').notNull(),
+    fileDataBase64: text('file_data_base64'),
+    storageObjectKey: text('storage_object_key'),
     uploadedByUserId: uuid('uploaded_by_user_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -403,6 +404,7 @@ export const siteSettings = pgTable('site_settings', {
   highlights: jsonb('highlights').$type<LandingHighlight[]>().notNull().default([]),
   sliderPhotos: jsonb('slider_photos').$type<LandingSlidePhoto[]>().notNull().default([]),
   maxPublicAssistanceInr: integer('max_public_assistance_inr').notNull().default(25000),
+  publicAssistanceEnabled: boolean('public_assistance_enabled').notNull().default(true),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   updatedBy: uuid('updated_by'),
 });
