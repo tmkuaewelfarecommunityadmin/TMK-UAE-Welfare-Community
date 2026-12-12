@@ -1164,14 +1164,17 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
             }),
           ]);
           const profileBody = await profileRes.json();
+          const meRes = await fetch('/api/auth/me', { headers });
+          const meBody = await meRes.json();
           return {
             treasury: treasuryRes.status,
             audit: auditRes.status,
             members: membersRes.status,
             streets: streetsRes.status,
             profileStatus: profileRes.status,
-            updatedName: profileBody?.user?.fullNameEn,
-            roles: profileBody?.user?.roles,
+            profileOk: profileBody?.ok,
+            updatedName: meBody?.member?.fullNameEn,
+            roles: meBody?.user?.roles,
           };
         },
         { u: saUsername, p: saPassword, nextName: `E2E Super Admin Updated ${suffix}` }
@@ -1182,6 +1185,7 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
       expect(saApiResults.members).toBe(200);
       expect(saApiResults.streets).toBe(200);
       expect(saApiResults.profileStatus).toBe(200);
+      expect(saApiResults.profileOk).toBe(true);
       expect(saApiResults.updatedName).toBe(`E2E Super Admin Updated ${suffix}`);
       expect(saApiResults.roles).toContain('super_admin');
 

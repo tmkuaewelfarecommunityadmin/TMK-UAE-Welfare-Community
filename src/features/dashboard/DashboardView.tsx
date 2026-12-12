@@ -643,6 +643,11 @@ export const DashboardView: React.FC<{
           </>
         )
       )}
+
+      {/* App Version Footer */}
+      <div className="mt-8 border-t border-slate-200 pt-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+        <span>{t.appVersionLabel}: <strong className="font-mono font-semibold">v1.0.0</strong></span>
+      </div>
     </div>
   );
 };

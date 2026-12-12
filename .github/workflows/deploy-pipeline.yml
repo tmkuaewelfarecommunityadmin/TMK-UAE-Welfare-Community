@@ -212,17 +212,14 @@ jobs:
         run: curl --fail --retry 5 --retry-delay 3 "${{ steps.deploy.outputs.url }}/api/health/ready"
 
   deploy-stage:
-    name: Deploy to Stage
+    name: Deploy to Stage (Manual Approval Required)
     needs: [ci, deploy-dev]
     if: >-
       always() &&
       needs.ci.result == 'success' &&
       (needs.deploy-dev.result == 'success' || needs.deploy-dev.result == 'skipped') &&
-      github.event_name != 'pull_request' &&
-      (github.ref == 'refs/heads/stage' ||
-       github.ref == 'refs/heads/main' ||
-       (github.event_name == 'workflow_dispatch' &&
-        (inputs.target_env == 'stage' || inputs.target_env == 'prod')))
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.target_env == 'stage' || inputs.target_env == 'prod')
     environment:
       name: stage
       url: ${{ steps.deploy.outputs.url }}
@@ -323,15 +320,14 @@ jobs:
           npx playwright test tests/e2e/specs/landing.spec.ts
 
   deploy-prod:
-    name: Deploy to Production (Approval Required)
+    name: Deploy to Production (Manual Approval Required)
     needs: [ci, deploy-stage]
     if: >-
       always() &&
       needs.ci.result == 'success' &&
       needs.deploy-stage.result == 'success' &&
-      github.event_name != 'pull_request' &&
-      (github.ref == 'refs/heads/main' ||
-       (github.event_name == 'workflow_dispatch' && inputs.target_env == 'prod'))
+      github.event_name == 'workflow_dispatch' &&
+      inputs.target_env == 'prod'
     environment:
       name: production
       url: ${{ steps.deploy.outputs.url }}

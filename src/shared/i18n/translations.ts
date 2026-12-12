@@ -286,6 +286,7 @@ export const translations = {
     pollSelectOneHint: 'Select one option to vote',
     viewVotesLabel: 'View votes',
     pollDetailsTitle: 'Poll Details',
+    appVersionLabel: 'App Version',
   },
   ta: {
     appName: 'கிராம நல நிதி',
@@ -572,5 +573,6 @@ export const translations = {
     pollSelectOneHint: 'வாக்களிக்க ஒன்றைத் தேர்ந்தெடுக்கவும்',
     viewVotesLabel: 'வாக்குகளைக் காண்க',
     pollDetailsTitle: 'வாக்கு விவரங்கள்',
+    appVersionLabel: 'செயலி பதிப்பு',
   },
 } as const;
