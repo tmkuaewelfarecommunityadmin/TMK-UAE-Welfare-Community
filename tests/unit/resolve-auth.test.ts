@@ -14,6 +14,7 @@ vi.mock('../../src/lib/google-auth.ts', () => ({
 
 vi.mock('../../src/server/seed.ts', () => ({
   INITIAL_OWNER_EMAIL: 'owner@example.com',
+  INITIAL_SUPER_ADMIN_EMAIL: 'superowner@example.com',
   DEFAULT_ADMIN_USERNAME: 'vault_owner',
   getInitialOwnerEmail: () => 'owner@example.com',
   getConfiguredAdminUsername: () => 'vault_owner',

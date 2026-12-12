@@ -31,7 +31,8 @@ export default async function globalTeardown() {
         or(
           eq(assistanceRequests.publicRequesterName, 'E2E XSS Safety Check'),
           eq(assistanceRequests.publicRequesterName, 'E2E Upload Test'),
-          eq(assistanceRequests.publicRequesterName, 'E2E Search Suite')
+          eq(assistanceRequests.publicRequesterName, 'E2E Search Suite'),
+          eq(assistanceRequests.publicRequesterName, 'E2E Track Suite')
         )
       );
     const publicTestReqIds = publicTestReqs.map((r) => r.id);

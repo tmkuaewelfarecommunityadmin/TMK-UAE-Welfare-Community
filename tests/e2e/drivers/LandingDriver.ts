@@ -74,8 +74,9 @@ export class LandingDriver {
     await expect(this.page.locator('input[autocomplete="username"]')).toBeVisible();
   }
 
-  async submitTrackerLookup(requestNumber: string): Promise<void> {
-    await this.page.getByPlaceholder('REQ-202611-XXXXXX').fill(requestNumber);
+  async submitTrackerLookup(requestDate: string, sequenceNumber: string): Promise<void> {
+    await this.page.getByTestId('track-date-input').fill(requestDate);
+    await this.page.getByTestId('track-sequence-input').fill(sequenceNumber);
     await this.page.locator('form button[type="submit"]').click();
   }
 }

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   KeyRound,
+  Lock,
   Pencil,
   Plus,
   Search,
@@ -22,6 +23,7 @@ import {
   isDefaultVillageName,
   type StreetOption,
 } from '../../shared/location';
+import { ASSIGNABLE_ROLE_CODES, hasAdminRole, isSuperAdminRole } from '../../shared/roles';
 import type { UserSession } from '../dashboard/DashboardView';
 
 interface MemberRow {
@@ -44,6 +46,7 @@ interface MemberRow {
     id: string;
     username: string;
     recoveryEmail: string | null;
+    avatarUrl?: string | null;
     status: 'active' | 'disabled';
     hasPassword: boolean;
     hasGoogleLink: boolean;
@@ -57,6 +60,7 @@ interface MemberDetailsResponse {
     id: string;
     username: string;
     recoveryEmail: string | null;
+    avatarUrl?: string | null;
     status: 'active' | 'disabled';
     preferredLanguage: string;
     hasPassword: boolean;
@@ -100,7 +104,17 @@ interface MemberDetailsResponse {
   } | null;
 }
 
-const ALL_ROLE_CODES = ['admin', 'committee_member', 'treasurer', 'member', 'auditor'] as const;
+const ALL_ROLE_CODES = ASSIGNABLE_ROLE_CODES;
+
+function getMemberInitials(name: string): string {
+  const parts = String(name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'U';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
 
 const MemberStatusBadge: React.FC<{ status: 'active' | 'inactive'; lang: Language }> = ({
   status,
@@ -129,7 +143,7 @@ const MemberStatusBadge: React.FC<{ status: 'active' | 'inactive'; lang: Languag
 export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ user, lang }) => {
   const t = translations[lang];
   const isSso = user.authMethod === 'sso';
-  const isAdmin = user.roles.includes('admin');
+  const isAdmin = hasAdminRole(user.roles);
   const hasMemberAdminRole = isAdmin || user.roles.includes('committee_member');
   const canEditMembers = hasMemberAdminRole && isSso;
   const canAdminMembers = isAdmin && isSso;
@@ -179,6 +193,7 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
   const [detailsData, setDetailsData] = useState<MemberDetailsResponse | null>(null);
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [detailsError, setDetailsError] = useState<string | null>(null);
+  const [brokenDetailAvatar, setBrokenDetailAvatar] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -331,6 +346,7 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
     setDetailsMember(m);
     setDetailsData(null);
     setDetailsError(null);
+    setBrokenDetailAvatar(false);
     setDetailsLoading(true);
     try {
       const res = await apiFetch<MemberDetailsResponse>(`/api/members/${m.id}/details`);
@@ -350,7 +366,9 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
     setAccRecoveryEmail(m.userAccount?.recoveryEmail || m.email || '');
     setAccPassword('');
     setAccStatus(m.userAccount?.status || 'active');
-    setSelectedRoles(m.roles.length > 0 ? m.roles : ['member']);
+    setSelectedRoles(
+      (m.roles.length > 0 ? m.roles : ['member']).filter((r) => r !== 'super_admin')
+    );
     setIssuedResetToken(null);
   };
 
@@ -498,20 +516,46 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {filtered.map((m) => (
+                {filtered.map((m) => {
+                  const rowIsSuperAdmin = m.roles.includes('super_admin');
+                  const isSelfSuperAdmin =
+                    rowIsSuperAdmin && isSuperAdminRole(user.roles) && user.memberId === m.id;
+                  const canModifyRow = !rowIsSuperAdmin || isSelfSuperAdmin;
+                  return (
                   <tr key={m.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td className="px-4 py-3">
-                      <button
-                        type="button"
-                        onClick={() => void openDetailsModal(m)}
-                        className="text-left font-medium text-emerald-900 hover:underline dark:text-emerald-400"
-                      >
-                        {m.fullNameEn}
-                      </button>
-                      {m.fullNameTa && (
-                        <div className="text-[11px] text-slate-500">{m.fullNameTa}</div>
-                      )}
-                      <div className="font-mono text-[11px] text-slate-400">{m.memberNumber}</div>
+                      <div className="flex items-center gap-3">
+                        {m.userAccount?.avatarUrl ? (
+                          <img
+                            src={m.userAccount.avatarUrl}
+                            alt=""
+                            referrerPolicy="no-referrer"
+                            className="h-8 w-8 shrink-0 rounded-full border border-slate-200 object-cover dark:border-slate-700"
+                          />
+                        ) : (
+                          <span
+                            aria-hidden="true"
+                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[11px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                          >
+                            {getMemberInitials(m.fullNameEn)}
+                          </span>
+                        )}
+                        <div className="min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => void openDetailsModal(m)}
+                            className="text-left font-medium text-emerald-900 hover:underline dark:text-emerald-400"
+                          >
+                            {m.fullNameEn}
+                          </button>
+                          {m.fullNameTa && (
+                            <div className="text-[11px] text-slate-500">{m.fullNameTa}</div>
+                          )}
+                          <div className="font-mono text-[11px] text-slate-400">
+                            {m.memberNumber}
+                          </div>
+                        </div>
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-slate-600 dark:text-slate-300">
                       <div>{m.phoneNumber || m.email || '—'}</div>
@@ -568,6 +612,15 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
                       </div>
                     </td>
                     <td className="px-4 py-3 text-right">
+                      {!canModifyRow ? (
+                        <span
+                          data-testid={`protected-super-admin-${m.memberNumber}`}
+                          className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400"
+                        >
+                          <Lock className="h-3.5 w-3.5 shrink-0" />
+                          <span>{t.protectedSuperAdminLabel}</span>
+                        </span>
+                      ) : (
                       <div className="inline-flex items-center justify-end gap-1.5">
                         {canEditMembers && (
                           <>
@@ -580,19 +633,21 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
                             >
                               <Pencil className="h-3.5 w-3.5" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleStatus(m)}
-                              title={m.status === 'active' ? 'Deactivate' : 'Reactivate'}
-                              aria-label={m.status === 'active' ? 'Deactivate' : 'Reactivate'}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                            >
-                              {m.status === 'active' ? (
-                                <UserX className="h-3.5 w-3.5" />
-                              ) : (
-                                <UserCheck className="h-3.5 w-3.5" />
-                              )}
-                            </button>
+                            {!rowIsSuperAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleStatus(m)}
+                                title={m.status === 'active' ? 'Deactivate' : 'Reactivate'}
+                                aria-label={m.status === 'active' ? 'Deactivate' : 'Reactivate'}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                              >
+                                {m.status === 'active' ? (
+                                  <UserX className="h-3.5 w-3.5" />
+                                ) : (
+                                  <UserCheck className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            )}
                           </>
                         )}
                         {canAdminMembers && (
@@ -607,9 +662,11 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
                           </button>
                         )}
                       </div>
+                      )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -925,11 +982,14 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
                 </label>
                 <select
                   value={accStatus}
+                  disabled={accessTarget.roles.includes('super_admin')}
                   onChange={(e) => setAccStatus(e.target.value as 'active' | 'disabled')}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950"
                 >
                   <option value="active">Active</option>
-                  <option value="disabled">Disabled</option>
+                  {!accessTarget.roles.includes('super_admin') && (
+                    <option value="disabled">Disabled</option>
+                  )}
                 </select>
               </div>
 
@@ -1028,20 +1088,49 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
             className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
-              <div>
-                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                  {detailsMember.fullNameEn}
-                  {detailsMember.fullNameTa ? ` (${detailsMember.fullNameTa})` : ''}
-                </h3>
-                <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-xs text-slate-500">
-                  <span>{detailsMember.memberNumber}</span>
-                  <span>·</span>
-                  <MemberStatusBadge status={detailsMember.status} lang={lang} />
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-6 py-4 dark:border-slate-800">
+              <div className="flex min-w-0 items-center gap-3.5">
+                {(() => {
+                  const detailAvatarUrl =
+                    detailsData?.userAccount?.avatarUrl ?? detailsMember.userAccount?.avatarUrl;
+                  if (detailAvatarUrl && !brokenDetailAvatar) {
+                    return (
+                      <img
+                        data-testid="member-details-avatar"
+                        src={detailAvatarUrl}
+                        alt={detailsMember.fullNameEn}
+                        referrerPolicy="no-referrer"
+                        onError={() => setBrokenDetailAvatar(true)}
+                        className="h-12 w-12 shrink-0 rounded-full border border-slate-200 object-cover dark:border-slate-700"
+                      />
+                    );
+                  }
+                  return (
+                    <span
+                      data-testid="member-details-avatar-fallback"
+                      aria-hidden="true"
+                      className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-emerald-800 text-sm font-bold text-white dark:bg-emerald-700"
+                    >
+                      {getMemberInitials(detailsMember.fullNameEn)}
+                    </span>
+                  );
+                })()}
+                <div className="min-w-0">
+                  <h3 className="truncate text-base font-semibold text-slate-900 dark:text-white">
+                    {detailsMember.fullNameEn}
+                    {detailsMember.fullNameTa ? ` (${detailsMember.fullNameTa})` : ''}
+                  </h3>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-xs text-slate-500">
+                    <span>{detailsMember.memberNumber}</span>
+                    <span>·</span>
+                    <MemberStatusBadge status={detailsMember.status} lang={lang} />
+                  </div>
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                {canEditMembers && (
+                {canEditMembers &&
+                  (!detailsMember.roles.includes('super_admin') ||
+                    (isSuperAdminRole(user.roles) && user.memberId === detailsMember.id)) && (
                   <button
                     type="button"
                     onClick={() => {

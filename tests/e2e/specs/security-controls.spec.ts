@@ -485,12 +485,15 @@ test.describe('Security, RBAC, IDOR, Rate Limit, File Validation & Header Spec',
       return { status: res.status, body: await res.json() };
     }, xssPayload);
     expect(pubCreate.status).toBe(201);
-    expect(pubCreate.body.requestNumber).toMatch(/^REQ-/);
+    expect(pubCreate.body.requestNumber).toMatch(/^\d{14}$/);
     expect(pubCreate.body.trackingToken).toBeUndefined();
 
+    const reqNum = String(pubCreate.body.requestNumber);
+    const reqDate = `${reqNum.slice(0, 4)}-${reqNum.slice(4, 6)}-${reqNum.slice(6, 8)}`;
+    const reqSeq = reqNum.slice(8, 14);
     const trackCheck = await page.request.post('/api/public/assistance/track', {
       headers: { 'Content-Type': 'application/json' },
-      data: { requestNumber: pubCreate.body.requestNumber },
+      data: { requestDate: reqDate, sequenceNumber: reqSeq },
     });
     expect(trackCheck.status()).toBe(200);
     const trackBody = await trackCheck.json();

@@ -268,5 +268,37 @@ describe('Second-Round Security Remediation & Financial Integrity Checks', () =>
 
     // Public assistance dedicated confirmation state hides form cleanly
     expect(authPortalSrc).toContain('public-assistance-confirmation');
+
+    // Super Admin exclusive reservation, role UI exclusion, and modification lock
+    const seedSrc = readRepoFile('src/server/seed.ts');
+    const authSrc = readRepoFile('src/server/auth.ts');
+    const rolesSrc = readRepoFile('src/shared/roles.ts');
+    expect(seedSrc).toContain("export const INITIAL_SUPER_ADMIN_EMAIL = 'tmkuaewelfarecommunityadmin@gmail.com';");
+    expect(authSrc).toContain("r === 'super_admin' && allowedRoles.includes('admin')");
+    expect(routesSrc).toContain('validateSuperAdminMutation(');
+    expect(rolesSrc).toContain('Forbidden: Super Admin user can only be modified by themselves.');
+    expect(rolesSrc).toContain('Forbidden: Super Admin user roles cannot be modified by another user.');
+    expect(rolesSrc).toContain('Forbidden: The Super Admin role cannot be assigned to any user.');
+    expect(membersViewSrc).not.toContain("ALL_ROLE_CODES = ['super_admin'");
+
+    // Simple <YEAR><MONTH><DATE><sixdigitsequencenumber> tracking
+    expect(routesSrc).toContain('generateNextAssistanceRequestNumber');
+    expect(authPortalSrc).toContain('track-date-input');
+    expect(authPortalSrc).toContain('track-sequence-input');
+
+    // Production schema push ensures super_admin role exists in roles table
+    const pkgJson = readRepoFile('package.json');
+    const deployDbSrc = readRepoFile('scripts/deploy-db.ts');
+    expect(pkgJson).toContain('"db:push": "drizzle-kit push --config=src/db/drizzle.config.ts && tsx src/db/seed.ts"');
+    expect(deployDbSrc).toContain('verifySystemRoles');
+    expect(deployDbSrc).toContain("'super_admin'");
+
+    // User profile pictures exposed in member details & assistance votes and rendered in WhatsApp poll UI
+    expect(routesSrc).toContain('avatarUrl: userAccounts.avatarDataUrl');
+    expect(routesSrc).toContain('memberAvatarUrl: userAccounts.avatarDataUrl');
+    expect(membersViewSrc).toContain('member-details-avatar');
+    expect(assistanceViewSrc).toContain('poll-option-approved-');
+    expect(assistanceViewSrc).toContain('view-votes-btn-');
+    expect(assistanceViewSrc).toContain('whatsapp-poll-details-modal');
   });
 });

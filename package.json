@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "db:push": "drizzle-kit push --config=src/db/drizzle.config.ts",
+    "db:push": "drizzle-kit push --config=src/db/drizzle.config.ts && tsx src/db/seed.ts",
     "db:seed": "tsx src/db/seed.ts",
     "db:deploy": "node scripts/deploy-db.ts",
     "test:unit": "vitest run",

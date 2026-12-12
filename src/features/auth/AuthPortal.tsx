@@ -19,6 +19,11 @@ import type { Language } from '../../shared/i18n/translations';
 import { translations } from '../../shared/i18n/translations';
 import { PWAInstallButton } from '../../shared/pwa/PWAInstall';
 import type { SiteConfig } from '../../shared/siteConfig';
+import {
+  buildRequestNumberFromDateAndSequence,
+  getUtcDateIso,
+  parseSimpleRequestNumber,
+} from '../../shared/assistanceNumber';
 
 interface AuthPortalProps {
   lang: Language;
@@ -94,7 +99,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const [copiedRequestNumber, setCopiedRequestNumber] = useState(false);
 
   // Public Status Tracker state
-  const [trackNumber, setTrackNumber] = useState('');
+  const [trackDate, setTrackDate] = useState(() => getUtcDateIso());
+  const [trackSequence, setTrackSequence] = useState('');
   const [trackBusy, setTrackBusy] = useState(false);
   const [trackError, setTrackError] = useState<string | null>(null);
   const [trackResult, setTrackResult] = useState<{
@@ -108,6 +114,12 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   } | null>(null);
 
   const displayedAuthError = useMemo(() => authError || externalError, [authError, externalError]);
+
+  const composedTrackPreview = useMemo(() => {
+    const cleanSeq = trackSequence.replace(/\D/g, '');
+    if (!trackDate || !cleanSeq) return '';
+    return `${trackDate.replace(/-/g, '')}${cleanSeq.padStart(6, '0')}`;
+  }, [trackDate, trackSequence]);
 
   const maxPublicAssistanceInr = useMemo(() => {
     const val = Number(siteConfig?.maxPublicAssistanceInr);
@@ -345,7 +357,11 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
         }),
       });
       setPubReceipt(res);
-      setTrackNumber(res.requestNumber);
+      const parsed = parseSimpleRequestNumber(res.requestNumber);
+      if (parsed) {
+        setTrackDate(parsed.requestDate);
+        setTrackSequence(parsed.sequenceNumber);
+      }
       setTrackResult(null);
       setTrackError(null);
       setPubReqName('');
@@ -372,12 +388,21 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     e.preventDefault();
     setTrackError(null);
     setTrackResult(null);
+    const requestNumber = buildRequestNumberFromDateAndSequence(trackDate, trackSequence);
+    if (!requestNumber) {
+      setTrackError(t.trackInvalidSequenceError);
+      return;
+    }
     setTrackBusy(true);
     try {
       const res = await apiFetch('/api/public/assistance/track', {
         method: 'POST',
         skipAuth: true,
-        body: JSON.stringify({ requestNumber: trackNumber }),
+        body: JSON.stringify({
+          requestDate: trackDate,
+          sequenceNumber: trackSequence.padStart(6, '0'),
+          requestNumber,
+        }),
       });
       setTrackResult(res);
     } catch (err: any) {
@@ -877,7 +902,11 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setTrackNumber(pubReceipt.requestNumber);
+                      const parsed = parseSimpleRequestNumber(pubReceipt.requestNumber);
+                      if (parsed) {
+                        setTrackDate(parsed.requestDate);
+                        setTrackSequence(parsed.sequenceNumber);
+                      }
                       setSection('track');
                     }}
                     className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-emerald-800 px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-emerald-900"
@@ -1090,18 +1119,55 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
             </p>
 
             <form onSubmit={handleTrackSubmit} className="mt-6 space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Request Number
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={trackNumber}
-                  onChange={(e) => setTrackNumber(e.target.value)}
-                  placeholder="REQ-202611-XXXXXX"
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm uppercase dark:border-slate-700 dark:bg-slate-950"
-                />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="track-date-input"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                  >
+                    {t.trackRequestDateLabel} *
+                  </label>
+                  <input
+                    id="track-date-input"
+                    data-testid="track-date-input"
+                    type="date"
+                    required
+                    value={trackDate}
+                    onChange={(e) => setTrackDate(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="track-sequence-input"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                  >
+                    {t.trackSequenceNumberLabel} *
+                  </label>
+                  <input
+                    id="track-sequence-input"
+                    data-testid="track-sequence-input"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required
+                    value={trackSequence}
+                    onChange={(e) =>
+                      setTrackSequence(e.target.value.replace(/\D/g, '').slice(0, 6))
+                    }
+                    placeholder="000001"
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm tabular-nums dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                <span>{t.trackReferencePreview}: </span>
+                <span
+                  data-testid="track-composed-preview"
+                  className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white"
+                >
+                  {composedTrackPreview || 'YYYYMMDD000001'}
+                </span>
               </div>
               <button
                 type="submit"

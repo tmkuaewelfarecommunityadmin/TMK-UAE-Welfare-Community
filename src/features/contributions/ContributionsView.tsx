@@ -6,6 +6,7 @@ import { SsoRequiredBanner } from '../../shared/components/SsoRequiredBanner';
 import { StatusText, formatMoney } from '../../shared/components/StatusText';
 import type { Language } from '../../shared/i18n/translations';
 import { translations } from '../../shared/i18n/translations';
+import { hasAdminRole } from '../../shared/roles';
 import type { UserSession } from '../dashboard/DashboardView';
 
 interface PaymentItem {
@@ -72,8 +73,8 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
 }) => {
   const t = translations[lang];
   const isSso = user.authMethod === 'sso';
-  const isAdmin = user.roles.includes('admin');
-  const isCommitteeOrAdmin = user.roles.some((r) => r === 'committee_member' || r === 'admin');
+  const isAdmin = hasAdminRole(user.roles);
+  const isCommitteeOrAdmin = isAdmin || user.roles.includes('committee_member');
   const canActPrivileged = isCommitteeOrAdmin && isSso;
   const canActAdmin = isAdmin && isSso;
   const canOpenPaymentForm =
@@ -274,7 +275,7 @@ export const ContributionsView: React.FC<{ user: UserSession; lang: Language }> 
     setNotice(null);
     try {
       const overrideReason =
-        !user.roles.includes('committee_member') && user.roles.includes('admin')
+        !user.roles.includes('committee_member') && hasAdminRole(user.roles)
           ? 'Admin verification override'
           : undefined;
       const res = await apiFetch<{ transactionNumber?: string }>(

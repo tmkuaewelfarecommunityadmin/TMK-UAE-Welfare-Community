@@ -7,6 +7,8 @@ import { Pool } from 'pg';
 import { db, pool } from '../src/db/index.ts';
 import { memberRoles, members, roles, userAccounts } from '../src/db/schema.ts';
 import {
+  INITIAL_SUPER_ADMIN_EMAIL,
+  SYSTEM_ROLES,
   ensureReferenceData,
   getConfiguredAdminUsername,
   getInitialOwnerEmail,
@@ -177,6 +179,13 @@ async function verifyDefaultAdmin(): Promise<void> {
 
   const assignedCodes = assignedRows.map((r) => r.code).sort();
   const requiredBootstrapRoles = ['admin', 'member'];
+  if (
+    ownerEmail === INITIAL_SUPER_ADMIN_EMAIL ||
+    account.recoveryEmail?.trim().toLowerCase() === INITIAL_SUPER_ADMIN_EMAIL ||
+    member.email?.trim().toLowerCase() === INITIAL_SUPER_ADMIN_EMAIL
+  ) {
+    requiredBootstrapRoles.push('super_admin');
+  }
   const missingRoles = requiredBootstrapRoles.filter(
     (code) => !assignedCodes.includes(code)
   );
@@ -212,8 +221,23 @@ async function main(): Promise<void> {
 
   console.log('[db:deploy] Seeding reference data and ensuring default admin user...');
   await ensureReferenceData({ forceAdminPasswordReset });
+  await verifySystemRoles();
   await verifyDefaultAdmin();
   console.log('[db:deploy] Deployment database bootstrap completed successfully.');
+}
+
+async function verifySystemRoles(): Promise<void> {
+  const rows = await db.select({ code: roles.code }).from(roles);
+  const presentCodes = new Set(rows.map((r) => r.code));
+  const missingSystemRoles = SYSTEM_ROLES.map((r) => r.code).filter(
+    (code) => !presentCodes.has(code)
+  );
+  if (missingSystemRoles.length > 0 || !presentCodes.has('super_admin')) {
+    throw new Error(
+      `Verification failed: missing system role(s) in roles table: ${missingSystemRoles.join(', ')}`
+    );
+  }
+  console.log('[db:deploy] System roles verified in roles table:', Array.from(presentCodes).sort());
 }
 
 main()

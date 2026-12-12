@@ -64,9 +64,20 @@ import {
   ensureReferenceData,
   getConfiguredAdminUsername,
   getInitialOwnerEmail,
+  INITIAL_SUPER_ADMIN_EMAIL,
   isPredictableAdminUsername,
 } from './seed.ts';
 import { GOOGLE_CLIENT_ID } from '../lib/google-auth.ts';
+import {
+  ASSIGNABLE_ROLE_CODES,
+  hasAdminRole,
+  validateSuperAdminMutation,
+} from '../shared/roles.ts';
+import {
+  buildRequestNumberFromDateAndSequence,
+  formatAssistanceRequestNumber,
+  getUtcDatePrefix,
+} from '../shared/assistanceNumber.ts';
 import {
   ALLOWED_ATTACHMENT_MIME_TYPES,
   ALLOWED_VOICE_MIME_TYPES,
@@ -130,6 +141,54 @@ function sanitizeCsvCell(val: unknown): string {
 }
 
 type DbExecutor = Pick<typeof db, 'select' | 'insert'>;
+
+async function memberHasSuperAdminRole(
+  executor: Pick<typeof db, 'select'>,
+  memberId: string
+): Promise<boolean> {
+  const [roleHit] = await executor
+    .select({ memberId: memberRoles.memberId })
+    .from(memberRoles)
+    .innerJoin(roles, eq(memberRoles.roleId, roles.id))
+    .where(and(eq(memberRoles.memberId, memberId), eq(roles.code, 'super_admin')))
+    .limit(1);
+  if (roleHit) return true;
+
+  const [memberRow] = await executor
+    .select({ email: members.email })
+    .from(members)
+    .where(eq(members.id, memberId))
+    .limit(1);
+  if (memberRow?.email && memberRow.email.trim().toLowerCase() === INITIAL_SUPER_ADMIN_EMAIL) {
+    return true;
+  }
+
+  const [accountRow] = await executor
+    .select({ recoveryEmail: userAccounts.recoveryEmail })
+    .from(userAccounts)
+    .where(eq(userAccounts.memberId, memberId))
+    .limit(1);
+  return Boolean(
+    accountRow?.recoveryEmail &&
+      accountRow.recoveryEmail.trim().toLowerCase() === INITIAL_SUPER_ADMIN_EMAIL
+  );
+}
+
+async function generateNextAssistanceRequestNumber(
+  tx: { execute: (query: any) => Promise<{ rows: Array<Record<string, any>> }> },
+  now: Date = new Date()
+): Promise<string> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(914210)`);
+  const datePrefix = getUtcDatePrefix(now);
+  const pattern = `^${datePrefix}[0-9]{6}$`;
+  const seqRes = await tx.execute(sql`
+    SELECT COALESCE(MAX(SUBSTRING(request_number FROM 9 FOR 6)::int), 0) AS max_seq
+    FROM assistance_requests
+    WHERE request_number ~ ${pattern}
+  `);
+  const maxSeq = Number(seqRes.rows[0]?.max_seq ?? 0);
+  return formatAssistanceRequestNumber(datePrefix, maxSeq + 1);
+}
 
 async function insertAttachmentRecord(
   tx: Pick<typeof db, 'insert'>,
@@ -1665,12 +1724,8 @@ export function createApiRouter(): express.Router {
         attachmentData = validateAttachmentPayload(body.attachment);
       }
 
-      const requestNumber = `REQ-${new Date().toISOString().slice(0, 7).replace('-', '')}-${crypto
-        .randomBytes(3)
-        .toString('hex')
-        .toUpperCase()}`;
-
       const result = await db.transaction(async (tx) => {
+        const requestNumber = await generateNextAssistanceRequestNumber(tx);
         // Find active committee members to freeze eligible voter set
         const committeeRole = await tx
           .select()
@@ -1790,9 +1845,27 @@ export function createApiRouter(): express.Router {
       if (!(await checkDistributedRateLimit(`public-track:${ip}`, 20, 15 * 60_000))) {
         return res.status(429).json({ error: 'Rate limit exceeded. Try again later.' });
       }
-      const requestNumber = String(req.body?.requestNumber || '').trim().toUpperCase();
-      if (!requestNumber || !/^REQ-[A-Z0-9-]{4,30}$/.test(requestNumber)) {
-        return res.status(400).json({ error: 'Valid request number is required.' });
+      const rawRequestDate =
+        typeof req.body?.requestDate === 'string' ? req.body.requestDate.trim() : '';
+      const rawSequenceNumber =
+        req.body?.sequenceNumber !== undefined ? String(req.body.sequenceNumber).trim() : '';
+      const rawRequestNumber = String(req.body?.requestNumber || '').trim().toUpperCase();
+
+      let requestNumber = '';
+      if (rawRequestDate || rawSequenceNumber) {
+        const built = buildRequestNumberFromDateAndSequence(rawRequestDate, rawSequenceNumber);
+        if (!built) {
+          return res.status(400).json({
+            error: 'Please select a valid request date and 6-digit sequence number.',
+          });
+        }
+        requestNumber = built;
+      } else if (/^\d{14}$/.test(rawRequestNumber) || /^REQ-[A-Z0-9-]{4,30}$/.test(rawRequestNumber)) {
+        requestNumber = rawRequestNumber;
+      } else {
+        return res.status(400).json({
+          error: 'Please select a valid request date and 6-digit sequence number.',
+        });
       }
 
       const [found] = await db
@@ -2137,10 +2210,10 @@ export function createApiRouter(): express.Router {
       });
 
       const isStaff = auth.roles.some((r) =>
-        ['admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
+        ['super_admin', 'admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
       );
       const canViewTreasury = auth.roles.some((r) =>
-        ['admin', 'treasurer', 'auditor'].includes(r)
+        ['super_admin', 'admin', 'treasurer', 'auditor'].includes(r)
       );
 
       const operationalExpensesMinor =
@@ -2248,6 +2321,7 @@ export function createApiRouter(): express.Router {
             memberId: userAccounts.memberId,
             username: userAccounts.username,
             recoveryEmail: userAccounts.recoveryEmail,
+            avatarUrl: userAccounts.avatarDataUrl,
             status: userAccounts.status,
             hasPassword: sql<boolean>`${userAccounts.passwordHash} IS NOT NULL`,
             hasGoogleLink: sql<boolean>`${userAccounts.authUserId} IS NOT NULL`,
@@ -2307,6 +2381,7 @@ export function createApiRouter(): express.Router {
             memberId: userAccounts.memberId,
             username: userAccounts.username,
             recoveryEmail: userAccounts.recoveryEmail,
+            avatarUrl: userAccounts.avatarDataUrl,
             status: userAccounts.status,
             preferredLanguage: userAccounts.preferredLanguage,
             hasPassword: sql<boolean>`${userAccounts.passwordHash} IS NOT NULL`,
@@ -2567,6 +2642,19 @@ export function createApiRouter(): express.Router {
           return res.status(404).json({ error: 'Member not found.' });
         }
 
+        const targetIsSuperAdmin = await memberHasSuperAdminRole(db, memberId);
+        const superAdminCheck = validateSuperAdminMutation({
+          action: 'member_patch',
+          targetIsSuperAdmin,
+          targetMemberId: memberId,
+          actorMemberId: auth.memberId,
+          actorRoles: auth.roles,
+          requestedStatus: typeof body.status === 'string' ? body.status : undefined,
+        });
+        if (!superAdminCheck.allowed) {
+          return res.status(superAdminCheck.status).json({ error: superAdminCheck.error });
+        }
+
         const nextFrequency =
           body.contributionFrequency === 'monthly' ||
           body.contributionFrequency === 'yearly' ||
@@ -2701,6 +2789,19 @@ export function createApiRouter(): express.Router {
           return res.status(404).json({ error: 'Member not found.' });
         }
 
+        const targetIsSuperAdmin = await memberHasSuperAdminRole(db, memberId);
+        const superAdminCheck = validateSuperAdminMutation({
+          action: 'account_update',
+          targetIsSuperAdmin,
+          targetMemberId: memberId,
+          actorMemberId: auth.memberId,
+          actorRoles: auth.roles,
+          requestedStatus: status,
+        });
+        if (!superAdminCheck.allowed) {
+          return res.status(superAdminCheck.status).json({ error: superAdminCheck.error });
+        }
+
         const result = await db.transaction(async (tx) => {
           const [existing] = await tx
             .select()
@@ -2798,20 +2899,35 @@ export function createApiRouter(): express.Router {
         if (!isValidUuid(memberId)) {
           return res.status(400).json({ error: 'Invalid member ID.' });
         }
-        const requestedCodes = Array.isArray(req.body?.roles)
-          ? Array.from(
-              new Set(
-                (req.body.roles as string[]).filter((c) =>
-                  ['admin', 'committee_member', 'treasurer', 'member', 'auditor'].includes(c)
-                )
-              )
-            )
+        const rawRequestedRoles = Array.isArray(req.body?.roles)
+          ? (req.body.roles as unknown[]).map((c) => String(c || '').trim())
           : [];
 
         const [member] = await db.select().from(members).where(eq(members.id, memberId)).limit(1);
         if (!member) {
           return res.status(404).json({ error: 'Member not found.' });
         }
+
+        const targetIsSuperAdmin = await memberHasSuperAdminRole(db, memberId);
+        const superAdminCheck = validateSuperAdminMutation({
+          action: 'roles_update',
+          targetIsSuperAdmin,
+          targetMemberId: memberId,
+          actorMemberId: auth.memberId,
+          actorRoles: auth.roles,
+          requestedRoles: rawRequestedRoles,
+        });
+        if (!superAdminCheck.allowed) {
+          return res.status(superAdminCheck.status).json({ error: superAdminCheck.error });
+        }
+
+        const assignableSet = new Set<string>(ASSIGNABLE_ROLE_CODES);
+        const requestedCodes = Array.from(
+          new Set(rawRequestedRoles.filter((c) => assignableSet.has(c)))
+        );
+        const finalPersistedCodes = targetIsSuperAdmin
+          ? Array.from(new Set(['super_admin', ...requestedCodes]))
+          : requestedCodes;
 
         await db.transaction(async (tx) => {
           const prevRoles = await tx
@@ -2821,7 +2937,7 @@ export function createApiRouter(): express.Router {
             .where(eq(memberRoles.memberId, memberId));
 
           const hadAdmin = prevRoles.some((r) => r.code === 'admin');
-          if (hadAdmin && !requestedCodes.includes('admin')) {
+          if (hadAdmin && !finalPersistedCodes.includes('admin')) {
             const [otherAdminsRow] = await tx
               .select({ count: sql<number>`COUNT(*)::int` })
               .from(memberRoles)
@@ -2844,11 +2960,11 @@ export function createApiRouter(): express.Router {
 
           await tx.delete(memberRoles).where(eq(memberRoles.memberId, memberId));
 
-          if (requestedCodes.length > 0) {
+          if (finalPersistedCodes.length > 0) {
             const roleRows = await tx
               .select()
               .from(roles)
-              .where(inArray(roles.code, requestedCodes));
+              .where(inArray(roles.code, finalPersistedCodes));
             for (const r of roleRows) {
               await tx.insert(memberRoles).values({
                 memberId,
@@ -2876,11 +2992,11 @@ export function createApiRouter(): express.Router {
             entityId: memberId,
             action: 'roles_updated',
             oldValues: { roles: prevRoles.map((r) => r.code) },
-            newValues: { roles: requestedCodes },
+            newValues: { roles: finalPersistedCodes },
           });
         });
 
-        return res.json({ roles: requestedCodes });
+        return res.json({ roles: finalPersistedCodes });
       } catch (error: any) {
         const status = error?.statusCode || 500;
         if (status === 500) console.error('Role update failed:', error);
@@ -2901,6 +3017,18 @@ export function createApiRouter(): express.Router {
         const memberId = String(req.params.id || '').trim();
         if (!isValidUuid(memberId)) {
           return res.status(400).json({ error: 'Invalid member ID.' });
+        }
+
+        const targetIsSuperAdmin = await memberHasSuperAdminRole(db, memberId);
+        const superAdminCheck = validateSuperAdminMutation({
+          action: 'reset_token',
+          targetIsSuperAdmin,
+          targetMemberId: memberId,
+          actorMemberId: auth.memberId,
+          actorRoles: auth.roles,
+        });
+        if (!superAdminCheck.allowed) {
+          return res.status(superAdminCheck.status).json({ error: superAdminCheck.error });
         }
 
         const [account] = await db
@@ -2963,7 +3091,7 @@ export function createApiRouter(): express.Router {
     try {
       const auth = req.auth!;
       const isPrivileged = auth.roles.some((r) =>
-        ['admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
+        ['super_admin', 'admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
       );
       const targetMemberId = req.query.memberId ? String(req.query.memberId).trim() : null;
       if (targetMemberId && !isValidUuid(targetMemberId)) {
@@ -3156,7 +3284,7 @@ export function createApiRouter(): express.Router {
     try {
       const auth = req.auth!;
       const isPrivileged = auth.roles.some((r) =>
-        ['admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
+        ['super_admin', 'admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
       );
       const statusFilter = req.query.status ? String(req.query.status) : null;
       const duplicatesOnly = req.query.duplicatesOnly === 'true' || statusFilter === 'duplicates';
@@ -3259,7 +3387,7 @@ export function createApiRouter(): express.Router {
         }
       }
 
-      const isAdmin = auth.roles.includes('admin');
+      const isAdmin = hasAdminRole(auth.roles);
       const isCommittee = auth.roles.includes('committee_member');
       const isSso = auth.authMethod === 'sso';
 
@@ -3343,12 +3471,12 @@ export function createApiRouter(): express.Router {
       const body = req.body || {};
       const canRecordForOthers =
         auth.authMethod === 'sso' &&
-        auth.roles.some((r) => ['admin', 'committee_member'].includes(r));
+        auth.roles.some((r) => ['super_admin', 'admin', 'committee_member'].includes(r));
       if (
         body.memberId &&
         String(body.memberId) !== auth.memberId &&
         auth.authMethod !== 'sso' &&
-        auth.roles.some((r) => ['admin', 'committee_member'].includes(r))
+        auth.roles.some((r) => ['super_admin', 'admin', 'committee_member'].includes(r))
       ) {
         return res.status(403).json({
           error: 'Recording collections for other members requires Google SSO sign-in.',
@@ -3762,7 +3890,7 @@ export function createApiRouter(): express.Router {
           return res.status(400).json({ error: 'Invalid payment submission ID.' });
         }
         const idempotencyKey = String(req.body?.idempotencyKey || `pay-approve-${submissionId}`);
-        const isAdmin = auth.roles.includes('admin');
+        const isAdmin = hasAdminRole(auth.roles);
         const isCommittee = auth.roles.includes('committee_member');
         const overrideReason =
           String(req.body?.overrideReason || '').trim() ||
@@ -4240,10 +4368,10 @@ export function createApiRouter(): express.Router {
         return res.status(400).json({ error: 'Invalid attachment ID.' });
       }
       const isPrivileged = auth.roles.some((r) =>
-        ['admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
+        ['super_admin', 'admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
       );
       const canViewTreasury = auth.roles.some((r) =>
-        ['admin', 'treasurer', 'auditor'].includes(r)
+        ['super_admin', 'admin', 'treasurer', 'auditor'].includes(r)
       );
       const [att] = await db.select().from(attachments).where(eq(attachments.id, attId)).limit(1);
       if (!att) {
@@ -4356,7 +4484,7 @@ export function createApiRouter(): express.Router {
         return res.status(400).json({ error: 'Invalid attachment ID.' });
       }
       const isPrivileged = auth.roles.some((r) =>
-        ['admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
+        ['super_admin', 'admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
       );
 
       const deleted = await db.transaction(async (tx) => {
@@ -4699,7 +4827,7 @@ export function createApiRouter(): express.Router {
     try {
       const auth = req.auth!;
       const isPrivileged = auth.roles.some((r) =>
-        ['admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
+        ['super_admin', 'admin', 'committee_member', 'treasurer', 'auditor'].includes(r)
       );
 
       const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
@@ -4811,6 +4939,7 @@ export function createApiRouter(): express.Router {
                 committeeMemberId: assistanceApprovals.committeeMemberId,
                 memberNameEn: members.fullNameEn,
                 memberNameTa: members.fullNameTa,
+                memberAvatarUrl: userAccounts.avatarDataUrl,
                 decision: assistanceApprovals.decision,
                 comments: assistanceApprovals.comments,
                 voiceAttachmentId: assistanceApprovals.voiceAttachmentId,
@@ -4818,6 +4947,7 @@ export function createApiRouter(): express.Router {
               })
               .from(assistanceApprovals)
               .innerJoin(members, eq(assistanceApprovals.committeeMemberId, members.id))
+              .leftJoin(userAccounts, eq(userAccounts.memberId, members.id))
               .where(inArray(assistanceApprovals.approvalRoundId, roundIds))
               .orderBy(asc(assistanceApprovals.decidedAt))
           : [];
@@ -4984,7 +5114,9 @@ export function createApiRouter(): express.Router {
         return res.status(429).json({ error: 'Too many assistance requests. Please wait and retry.' });
       }
       const body = req.body || {};
-      const isAdminOrCommittee = auth.roles.some((r) => r === 'admin' || r === 'committee_member');
+      const isAdminOrCommittee = auth.roles.some(
+        (r) => r === 'super_admin' || r === 'admin' || r === 'committee_member'
+      );
       const beneficiaryNameEn = String(body.beneficiaryNameEn || '').trim();
       const rawReasonId = typeof body.reasonId === 'string' ? body.reasonId.trim() : '';
       const rawReasonText = String(body.reason || '').trim();
@@ -5038,12 +5170,8 @@ export function createApiRouter(): express.Router {
         }
       }
 
-      const requestNumber = `REQ-${new Date().toISOString().slice(0, 7).replace('-', '')}-${crypto
-        .randomBytes(3)
-        .toString('hex')
-        .toUpperCase()}`;
-
       const created = await db.transaction(async (tx) => {
+        const requestNumber = await generateNextAssistanceRequestNumber(tx);
         const committeeRole = await tx
           .select()
           .from(roles)
@@ -5682,7 +5810,7 @@ export function createApiRouter(): express.Router {
         const body = req.body || {};
         const isTreasurer = auth.roles.includes('treasurer');
         const overrideReason = String(body.overrideReason || '').trim();
-        if (!isTreasurer && auth.roles.includes('admin') && !overrideReason) {
+        if (!isTreasurer && hasAdminRole(auth.roles) && !overrideReason) {
           return res.status(400).json({
             error: 'Admin payout override requires an explicit reason.',
           });

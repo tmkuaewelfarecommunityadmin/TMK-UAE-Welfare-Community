@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import { expect, test } from '@playwright/test';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../../src/db/index.ts';
@@ -8,9 +9,14 @@ import {
   assistanceApprovals,
   assistanceRequests,
   attachments,
+  memberRoles,
+  members,
   rateLimitBuckets,
+  roles,
   siteSettings,
+  userAccounts,
 } from '../../../src/db/schema.ts';
+import { hashPassword } from '../../../src/server/crypto.ts';
 import { AuthDriver } from '../drivers/AuthDriver';
 import { GovernanceDriver } from '../drivers/GovernanceDriver';
 import { LandingDriver } from '../drivers/LandingDriver';
@@ -42,7 +48,7 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
           status: 201,
           contentType: 'application/json',
           body: JSON.stringify({
-            requestNumber: 'REQ-202612-CONF01',
+            requestNumber: '20261212000001',
             status: 'pending_approval',
           }),
         });
@@ -68,17 +74,17 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
     await page.locator('form button[type="submit"]').click();
 
     await expect(page.getByTestId('public-assistance-confirmation')).toBeVisible();
-    await expect(page.getByTestId('public-receipt-number')).toHaveText('REQ-202612-CONF01');
+    await expect(page.getByTestId('public-receipt-number')).toHaveText('20261212000001');
     expect(capturedPublicPayload?.requestType).toBe('normal');
     expect(capturedPublicPayload?.requestedAmount).toBe(25000);
     // Submission form must be hidden while confirmation view is displayed
     await expect(page.locator('form input[type="number"]')).toHaveCount(0);
 
-    // Transition to Request Tracker with prefilled request number
+    // Transition to Request Tracker with prefilled date and 6-digit sequence number
     await page.getByRole('button', { name: /Check Status in Request Tracker/i }).click();
-    await expect(page.locator('input[placeholder="REQ-202611-XXXXXX"]')).toHaveValue(
-      'REQ-202612-CONF01'
-    );
+    await expect(page.getByTestId('track-date-input')).toHaveValue('2026-12-12');
+    await expect(page.getByTestId('track-sequence-input')).toHaveValue('000001');
+    await expect(page.getByTestId('track-composed-preview')).toHaveText('20261212000001');
 
     // Returning to Assistance Request and clicking Submit Another Request restores clean form
     await landing.openAssistanceTab();
@@ -658,8 +664,24 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
     const createdRoundIds: string[] = [];
     const createdVoteIds: string[] = [];
     const createdAttIds: string[] = [];
+    const TINY_PNG_DATA_URL =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    let prevCommitteeAvatar: string | null | undefined = undefined;
 
     try {
+      const [existingCommitteeAcc] = await db
+        .select({ id: userAccounts.id, avatarDataUrl: userAccounts.avatarDataUrl })
+        .from(userAccounts)
+        .where(eq(userAccounts.memberId, COMMITTEE_MEMBER_ID))
+        .limit(1);
+      if (existingCommitteeAcc) {
+        prevCommitteeAvatar = existingCommitteeAcc.avatarDataUrl ?? null;
+        await db
+          .update(userAccounts)
+          .set({ avatarDataUrl: TINY_PNG_DATA_URL })
+          .where(eq(userAccounts.id, existingCommitteeAcc.id));
+      }
+
       const now = Date.now();
       const seedSpecs = [
         { num: `REQ-E2E-P1-${suffix}`, ben: `E2E Pending Alpha ${suffix}`, status: 'pending_approval', type: 'normal', offsetMs: -100_000 },
@@ -791,14 +813,28 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
         expect(await page.locator('[data-testid^="assistance-card-"]').count()).toBeGreaterThanOrEqual(7);
       }).toPass({ timeout: 10_000 });
 
-      // Filter by Rejected -> inspect WhatsApp-style votes & lazy-loaded vote recording
+      // Filter by Rejected -> inspect WhatsApp-style Poll votes, voter avatar, View votes modal & lazy-loaded vote recording
       await page.getByTestId('assistance-status-filter').selectOption('rejected');
       const rejectedCard = page.getByTestId(`assistance-card-REQ-E2E-RJ-${suffix}`);
       await expect(rejectedCard).toBeVisible();
-      await expect(rejectedCard.getByTestId('whatsapp-votes-section')).toContainText(/Approved \(1\)/i);
-      await expect(rejectedCard.getByTestId('whatsapp-votes-section')).toContainText(/Rejected \(1\)/i);
+      const pollSection = rejectedCard.getByTestId('whatsapp-votes-section');
+      await expect(pollSection).toContainText(/Approved \(1\)/i);
+      await expect(pollSection).toContainText(/Rejected \(1\)/i);
+      await expect(pollSection.getByTestId(`poll-option-approved-REQ-E2E-RJ-${suffix}`)).toBeVisible();
+      await expect(pollSection.getByTestId(`poll-option-rejected-REQ-E2E-RJ-${suffix}`)).toBeVisible();
+      await expect(pollSection.locator('img[src^="data:image/png;base64,"]').first()).toBeVisible();
       await expect(rejectedCard.getByText('Initial support comment')).toBeVisible();
       await expect(rejectedCard.getByText('Insufficient documents')).toBeVisible();
+
+      // Open WhatsApp-style "View votes" Poll Details modal
+      await rejectedCard.getByTestId(`view-votes-btn-REQ-E2E-RJ-${suffix}`).click();
+      const pollModal = page.getByTestId('whatsapp-poll-details-modal');
+      await expect(pollModal).toBeVisible();
+      await expect(pollModal).toContainText('Initial support comment');
+      await expect(pollModal).toContainText('Insufficient documents');
+      await expect(pollModal.locator('img[src^="data:image/png;base64,"]').first()).toBeVisible();
+      await pollModal.getByRole('button', { name: 'Close' }).last().click();
+      await expect(pollModal).toHaveCount(0);
 
       // Recordings lazy-loaded only on clicking More
       await expect(rejectedCard.locator('audio')).toHaveCount(0);
@@ -877,8 +913,286 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
       if (createdRoundIds.length > 0) {
         await db.delete(approvalRounds).where(inArray(approvalRounds.id, createdRoundIds));
       }
+      if (prevCommitteeAvatar !== undefined) {
+        await db
+          .update(userAccounts)
+          .set({ avatarDataUrl: prevCommitteeAvatar })
+          .where(eq(userAccounts.memberId, COMMITTEE_MEMBER_ID));
+      }
       if (createdReqIds.length > 0) {
         await db.delete(assistanceRequests).where(inArray(assistanceRequests.id, createdReqIds));
+      }
+    }
+  });
+
+  test('public assistance assigns YYYYMMDDNNNNNN reference and tracks by date plus six-digit sequence number', async ({
+    page,
+  }) => {
+    const landing = new LandingDriver(page);
+    let createdRequestNumber = '';
+
+    try {
+      if (process.env.SQL_HOST || process.env.DATABASE_URL) {
+        await db
+          .delete(rateLimitBuckets)
+          .where(
+            sql`${rateLimitBuckets.bucketKey} LIKE 'public-asst:%' OR ${rateLimitBuckets.bucketKey} LIKE 'track:%'`
+          );
+      }
+
+      await landing.goto();
+      await landing.openAssistanceTab();
+
+      await page.locator('form input[type="text"]').first().fill('E2E Track Suite');
+      await page.locator('form input[type="text"]').nth(2).fill('E2E Sequence Beneficiary');
+      await page.locator('form input[type="number"]').fill('900');
+      const reasonSelect = page.locator('form select');
+      const firstValidReason = await reasonSelect.locator('option').nth(1).getAttribute('value');
+      if (firstValidReason) {
+        await reasonSelect.selectOption(firstValidReason);
+      }
+      await page.locator('form button[type="submit"]').click();
+
+      await expect(page.getByTestId('public-assistance-confirmation')).toBeVisible({
+        timeout: 15_000,
+      });
+      createdRequestNumber = ((await page.getByTestId('public-receipt-number').textContent()) || '').trim();
+      expect(createdRequestNumber).toMatch(/^\d{14}$/);
+
+      const expectedIsoDate = `${createdRequestNumber.slice(0, 4)}-${createdRequestNumber.slice(4, 6)}-${createdRequestNumber.slice(6, 8)}`;
+      const expectedSeq = createdRequestNumber.slice(8, 14);
+
+      // Click Check Status in Request Tracker -> auto-populates date & 6-digit sequence -> submit
+      await page.getByRole('button', { name: /Check Status in Request Tracker/i }).click();
+      await expect(page.getByTestId('track-date-input')).toHaveValue(expectedIsoDate);
+      await expect(page.getByTestId('track-sequence-input')).toHaveValue(expectedSeq);
+      await expect(page.getByTestId('track-composed-preview')).toHaveText(createdRequestNumber);
+
+      await page.locator('form button[type="submit"]').click();
+      await expect(page.getByText(createdRequestNumber).first()).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByText(/INR\s*900\.00/)).toBeVisible();
+      // Public tracker must never leak beneficiary PII
+      await expect(page.getByText('E2E Sequence Beneficiary')).toHaveCount(0);
+
+      // Re-submit using unpadded sequence digits (e.g., "1" instead of "000001")
+      const trimmedSeq = String(Number(expectedSeq));
+      await landing.submitTrackerLookup(expectedIsoDate, trimmedSeq);
+      await expect(page.getByTestId('track-composed-preview')).toHaveText(createdRequestNumber);
+      await expect(page.getByText(createdRequestNumber).first()).toBeVisible({ timeout: 10_000 });
+    } finally {
+      if (createdRequestNumber) {
+        const rows = await db
+          .select({ id: assistanceRequests.id })
+          .from(assistanceRequests)
+          .where(eq(assistanceRequests.requestNumber, createdRequestNumber));
+        const ids = rows.map((r) => r.id);
+        if (ids.length > 0) {
+          await db.delete(approvalRounds).where(inArray(approvalRounds.assistanceRequestId, ids));
+          await db.delete(assistanceRequests).where(inArray(assistanceRequests.id, ids));
+        }
+      }
+    }
+  });
+
+  test('super_admin is hidden from role assignment, cannot be modified by admins, has all admin access, and can self-update', async ({
+    page,
+  }) => {
+    expect(ADMIN_USER).toBeTruthy();
+    expect(ADMIN_PASS).toBeTruthy();
+    expect(MEMBER_USER).toBeTruthy();
+
+    const suffix = crypto.randomBytes(4).toString('hex');
+    const saUsername = `e2e_sec_sup_${suffix}`;
+    const saPassword = `Sup3r!${crypto.randomBytes(8).toString('hex')}`;
+    const saMemberNumber = `E2E-SUP-${suffix}`;
+    let saMemberId = '';
+    let saAccountId = '';
+
+    try {
+      const [superAdminRole] = await db
+        .select()
+        .from(roles)
+        .where(eq(roles.code, 'super_admin'))
+        .limit(1);
+      expect(superAdminRole).toBeTruthy();
+
+      const [saMember] = await db
+        .insert(members)
+        .values({
+          memberNumber: saMemberNumber,
+          fullNameEn: `E2E Super Admin ${suffix}`,
+          email: `${saUsername}@example.invalid`,
+          contributionFrequency: 'non_contributor',
+          expectedContributionAmount: '0.00',
+          expectedContributionCurrency: 'INR',
+          status: 'active',
+        })
+        .returning();
+      saMemberId = saMember.id;
+
+      const [saAccount] = await db
+        .insert(userAccounts)
+        .values({
+          memberId: saMember.id,
+          username: saUsername,
+          recoveryEmail: `${saUsername}@example.invalid`,
+          passwordHash: hashPassword(saPassword),
+          avatarDataUrl:
+            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+          status: 'active',
+        })
+        .returning();
+      saAccountId = saAccount.id;
+
+      // Grant ONLY 'super_admin' role (never 'admin') to verify super_admin inherits all admin access
+      await db.insert(memberRoles).values({
+        memberId: saMember.id,
+        roleId: superAdminRole.id,
+        assignedBy: saAccount.id,
+      });
+
+      const auth = new AuthDriver(page);
+      const gov = new GovernanceDriver(page);
+
+      // 1. Admin views Members & Roles -> super_admin row is locked/uneditable, and super_admin role is NOT shown for assignment
+      await page.route('**/api/auth/me', async (route) => {
+        const response = await route.fetch();
+        const json = await response.json();
+        if (json?.user) {
+          json.user.authMethod = 'sso';
+        }
+        await route.fulfill({ response, json });
+      });
+
+      await auth.signInWithUsername(ADMIN_USER, ADMIN_PASS);
+      await auth.expectAuthenticatedDashboard();
+      await gov.openSidebarTab('Members & Roles');
+
+      const protectedBadge = page.getByTestId(`protected-super-admin-${saMemberNumber}`);
+      await expect(protectedBadge).toBeVisible({ timeout: 10_000 });
+      const saRow = page.locator('tr', { hasText: saMemberNumber });
+      await expect(saRow.getByRole('button', { name: 'Edit' })).toHaveCount(0);
+      await expect(saRow.getByRole('button', { name: 'Deactivate' })).toHaveCount(0);
+      await expect(saRow.getByRole('button', { name: 'Login & Roles' })).toHaveCount(0);
+
+      // Verify Member Details displays the user's profile picture when present
+      await saRow.getByRole('button', { name: `E2E Super Admin ${suffix}` }).click();
+      const detailsAvatar = page.getByTestId('member-details-avatar');
+      await expect(detailsAvatar).toBeVisible({ timeout: 10_000 });
+      await expect(detailsAvatar).toHaveAttribute('src', /^data:image\/png;base64,/);
+      await page.getByRole('button', { name: 'Close' }).first().click();
+
+      // Open Login & Roles on regular member and verify Super Admin checkbox does NOT exist
+      const regularRow = page.locator('tr', { hasText: MEMBER_USER }).first();
+      await regularRow.getByRole('button', { name: 'Login & Roles' }).click();
+      await expect(page.getByText(/Assigned Roles \(Multiple Allowed\)/i)).toBeVisible();
+      await expect(page.getByLabel('Super Admin')).toHaveCount(0);
+      await expect(page.getByLabel('Admin', { exact: true })).toBeVisible();
+      await page.getByRole('button', { name: 'Cancel' }).click();
+
+      // Verify API rejects non-super_admin admin attempting to modify or assign super_admin
+      const adminToken = await page.evaluate(
+        async ({ u, p }) => {
+          const r = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: u, password: p }),
+          });
+          return (await r.json()).token as string;
+        },
+        { u: ADMIN_USER, p: ADMIN_PASS }
+      );
+      const patchBlocked = await page.request.patch(`/api/members/${saMemberId}`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+        data: { fullNameEn: 'Tampered By Admin' },
+      });
+      expect(patchBlocked.status()).toBe(403);
+      const rolesBlocked = await page.request.put(`/api/members/${saMemberId}/roles`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+        data: { roles: ['member'] },
+      });
+      expect(rolesBlocked.status()).toBe(403);
+
+      await auth.signOut();
+
+      // 2. Sign in as super_admin (who ONLY holds 'super_admin' role) -> verify ALL admin nav tabs, endpoints & self-update work
+      await auth.signInWithUsername(saUsername, saPassword);
+      await auth.expectAuthenticatedDashboard();
+
+      for (const tabLabel of [
+        'Dashboard',
+        'Contributions',
+        'Assistance',
+        'Treasury',
+        'Members & Roles',
+        'Audit Trail',
+        'Landing Page',
+        'Manage Streets',
+      ]) {
+        await expect(page.locator('aside button').filter({ hasText: tabLabel }).first()).toBeVisible();
+      }
+
+      // Super Admin sees Edit and Login & Roles ONLY on their own row (no Deactivate button for self)
+      await gov.openSidebarTab('Members & Roles');
+      const selfSaRow = page.locator('tr', { hasText: saMemberNumber });
+      await expect(selfSaRow.getByRole('button', { name: 'Edit' })).toBeVisible();
+      await expect(selfSaRow.getByRole('button', { name: 'Login & Roles' })).toBeVisible();
+      await expect(selfSaRow.getByRole('button', { name: 'Deactivate' })).toHaveCount(0);
+
+      // Admin API endpoints succeed and self-update succeeds for super_admin
+      const saApiResults = await page.evaluate(
+        async ({ u, p, nextName }) => {
+          const login = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: u, password: p }),
+          });
+          const { token } = await login.json();
+          const headers = {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          };
+          const [treasuryRes, auditRes, membersRes, streetsRes, profileRes] = await Promise.all([
+            fetch('/api/treasury/overview', { headers }),
+            fetch('/api/audit', { headers }),
+            fetch('/api/members', { headers }),
+            fetch('/api/streets', { headers }),
+            fetch('/api/auth/profile', {
+              method: 'PATCH',
+              headers,
+              body: JSON.stringify({ fullNameEn: nextName }),
+            }),
+          ]);
+          const profileBody = await profileRes.json();
+          return {
+            treasury: treasuryRes.status,
+            audit: auditRes.status,
+            members: membersRes.status,
+            streets: streetsRes.status,
+            profileStatus: profileRes.status,
+            updatedName: profileBody?.user?.fullNameEn,
+            roles: profileBody?.user?.roles,
+          };
+        },
+        { u: saUsername, p: saPassword, nextName: `E2E Super Admin Updated ${suffix}` }
+      );
+
+      expect(saApiResults.treasury).toBe(200);
+      expect(saApiResults.audit).toBe(200);
+      expect(saApiResults.members).toBe(200);
+      expect(saApiResults.streets).toBe(200);
+      expect(saApiResults.profileStatus).toBe(200);
+      expect(saApiResults.updatedName).toBe(`E2E Super Admin Updated ${suffix}`);
+      expect(saApiResults.roles).toContain('super_admin');
+
+      await auth.signOut();
+    } finally {
+      if (saAccountId) {
+        await db.delete(userAccounts).where(eq(userAccounts.id, saAccountId));
+      }
+      if (saMemberId) {
+        await db.delete(memberRoles).where(eq(memberRoles.memberId, saMemberId));
+        await db.delete(members).where(eq(members.id, saMemberId));
       }
     }
   });

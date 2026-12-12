@@ -5,6 +5,7 @@ import { SsoRequiredBanner } from '../../shared/components/SsoRequiredBanner';
 import { StatusText, formatMoney } from '../../shared/components/StatusText';
 import type { Language } from '../../shared/i18n/translations';
 import { translations } from '../../shared/i18n/translations';
+import { hasAdminRole } from '../../shared/roles';
 import type { UserSession } from '../dashboard/DashboardView';
 
 interface AccountRow {
@@ -65,7 +66,8 @@ interface SettlementData {
 export const TreasuryView: React.FC<{ user: UserSession; lang: Language }> = ({ user, lang }) => {
   const t = translations[lang];
   const isSso = user.authMethod === 'sso';
-  const hasTreasuryWriteRole = user.roles.some((r) => r === 'treasurer' || r === 'admin');
+  const hasTreasuryWriteRole =
+    hasAdminRole(user.roles) || user.roles.includes('treasurer');
   const canTransact = hasTreasuryWriteRole && isSso;
   const [subTab, setSubTab] = useState<'ledger' | 'settlement'>('ledger');
   const [accounts, setAccounts] = useState<AccountRow[]>([]);

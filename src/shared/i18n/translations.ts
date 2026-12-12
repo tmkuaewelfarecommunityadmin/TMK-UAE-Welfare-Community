@@ -72,6 +72,7 @@ export const translations = {
     trackingNotice:
       'Keep your Request Number to check progress anytime without exposing personal data.',
     roles: {
+      super_admin: 'Super Admin',
       admin: 'Admin',
       committee_member: 'Committee Member',
       treasurer: 'Treasurer',
@@ -277,6 +278,14 @@ export const translations = {
     deleteVoiceRecording: 'Delete Recording',
     voiceRecordingDeleted: 'Voice recording deleted.',
     confirmDeleteVoice: 'Delete this voice recording? This action cannot be undone.',
+    protectedSuperAdminLabel: 'Protected · Self-managed',
+    trackRequestDateLabel: 'Request Date',
+    trackSequenceNumberLabel: '6-Digit Sequence Number',
+    trackReferencePreview: 'Tracking Reference',
+    trackInvalidSequenceError: 'Please select a valid date and enter a 1 to 6 digit sequence number.',
+    pollSelectOneHint: 'Select one option to vote',
+    viewVotesLabel: 'View votes',
+    pollDetailsTitle: 'Poll Details',
   },
   ta: {
     appName: 'கிராம நல நிதி',
@@ -349,6 +358,7 @@ export const translations = {
     trackingNotice:
       'தனிப்பட்ட தரவுகளை வெளியிடாமல் நிலையை அறிய உங்கள் கோரிக்கை எண்ணை வைத்திருக்கவும்.',
     roles: {
+      super_admin: 'சிறப்பு நிர்வாகி',
       admin: 'நிர்வாகி',
       committee_member: 'குழு உறுப்பினர்',
       treasurer: 'பொருளாளர்',
@@ -554,5 +564,13 @@ export const translations = {
     deleteVoiceRecording: 'பதிவை நீக்கு',
     voiceRecordingDeleted: 'குரல் பதிவு நீக்கப்பட்டது.',
     confirmDeleteVoice: 'இந்தக் குரல் பதிவை நீக்கவா? இதை மீட்டெடுக்க முடியாது.',
+    protectedSuperAdminLabel: 'பாதுகாக்கப்பட்டது · சுய மேலாண்மை',
+    trackRequestDateLabel: 'கோரிக்கை தேதி',
+    trackSequenceNumberLabel: '6 இலக்க வரிசை எண்',
+    trackReferencePreview: 'கண்காணிப்பு எண்',
+    trackInvalidSequenceError: 'சரியான தேதி மற்றும் 1 முதல் 6 இலக்க வரிசை எண்ணை உள்ளிடவும்.',
+    pollSelectOneHint: 'வாக்களிக்க ஒன்றைத் தேர்ந்தெடுக்கவும்',
+    viewVotesLabel: 'வாக்குகளைக் காண்க',
+    pollDetailsTitle: 'வாக்கு விவரங்கள்',
   },
 } as const;

@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AuthContext, AuthedRequest } from '../../src/server/auth.ts';
 import { requireRole, requireSsoForPrivileged } from '../../src/server/auth.ts';
+import {
+  ASSIGNABLE_ROLE_CODES,
+  hasAdminRole,
+  validateSuperAdminMutation,
+} from '../../src/shared/roles.ts';
 
 function createMockRes() {
   const res: any = {
@@ -82,5 +87,121 @@ describe('auth & SSO middleware', () => {
       nextSso
     );
     expect(nextSso).toHaveBeenCalledOnce();
+  });
+
+  it('grants super_admin all admin privileges while excluding super_admin from assignable roles', () => {
+    const adminOnlyMiddleware = requireRole('admin');
+    const resSuperAdmin = createMockRes();
+    const nextSuperAdmin = vi.fn();
+    adminOnlyMiddleware(
+      { auth: makeAuth({ roles: ['super_admin'] }) } as AuthedRequest,
+      resSuperAdmin,
+      nextSuperAdmin
+    );
+    expect(nextSuperAdmin).toHaveBeenCalledOnce();
+
+    const treasuryMiddleware = requireRole('admin', 'treasurer', 'auditor');
+    const resTreasury = createMockRes();
+    const nextTreasury = vi.fn();
+    treasuryMiddleware(
+      { auth: makeAuth({ roles: ['super_admin'] }) } as AuthedRequest,
+      resTreasury,
+      nextTreasury
+    );
+    expect(nextTreasury).toHaveBeenCalledOnce();
+
+    const committeeOnlyMiddleware = requireRole('committee_member');
+    const resNotCommittee = createMockRes();
+    const nextNotCommittee = vi.fn();
+    committeeOnlyMiddleware(
+      { auth: makeAuth({ roles: ['super_admin'] }) } as AuthedRequest,
+      resNotCommittee,
+      nextNotCommittee
+    );
+    expect(resNotCommittee.statusCode).toBe(403);
+    expect(nextNotCommittee).not.toHaveBeenCalled();
+
+    expect(hasAdminRole(['super_admin'])).toBe(true);
+    expect(hasAdminRole(['admin'])).toBe(true);
+    expect(hasAdminRole(['committee_member'])).toBe(false);
+    expect(ASSIGNABLE_ROLE_CODES as readonly string[]).not.toContain('super_admin');
+  });
+
+  it('enforces validateSuperAdminMutation rules so only super_admin can self-update and super_admin cannot be assigned', () => {
+    // 1. Admin (and any non-super_admin) is blocked from modifying a super_admin across all 4 actions
+    for (const action of ['member_patch', 'account_update', 'roles_update', 'reset_token'] as const) {
+      const blockedForAdmin = validateSuperAdminMutation({
+        action,
+        targetIsSuperAdmin: true,
+        targetMemberId: 'sa-member-1',
+        actorMemberId: 'admin-member-2',
+        actorRoles: ['admin', 'member'],
+        requestedStatus: 'active',
+        requestedRoles: ['member'],
+      });
+      expect(blockedForAdmin.allowed).toBe(false);
+      if (!blockedForAdmin.allowed) {
+        expect(blockedForAdmin.status).toBe(403);
+      }
+    }
+
+    // 2. Even another hypothetical super_admin actor ID cannot mutate a different super_admin target
+    const blockedDifferentActor = validateSuperAdminMutation({
+      action: 'member_patch',
+      targetIsSuperAdmin: true,
+      targetMemberId: 'sa-member-1',
+      actorMemberId: 'other-member-9',
+      actorRoles: ['super_admin'],
+    });
+    expect(blockedDifferentActor.allowed).toBe(false);
+
+    // 3. Regular admin cannot assign 'super_admin' role to any user
+    const blockedAssignment = validateSuperAdminMutation({
+      action: 'roles_update',
+      targetIsSuperAdmin: false,
+      targetMemberId: 'regular-member-3',
+      actorMemberId: 'admin-member-2',
+      actorRoles: ['admin'],
+      requestedRoles: ['admin', 'super_admin'],
+    });
+    expect(blockedAssignment.allowed).toBe(false);
+    if (!blockedAssignment.allowed) {
+      expect(blockedAssignment.status).toBe(403);
+    }
+
+    // 4. Super_admin can update themselves across member/account/roles/reset_token while staying active
+    for (const action of ['member_patch', 'account_update', 'roles_update', 'reset_token'] as const) {
+      const allowedSelf = validateSuperAdminMutation({
+        action,
+        targetIsSuperAdmin: true,
+        targetMemberId: 'sa-member-1',
+        actorMemberId: 'sa-member-1',
+        actorRoles: ['super_admin', 'member'],
+        requestedStatus: 'active',
+        requestedRoles: ['member'],
+      });
+      expect(allowedSelf).toEqual({ allowed: true });
+    }
+
+    // 5. Super_admin cannot deactivate or disable themselves
+    const blockedSelfInactive = validateSuperAdminMutation({
+      action: 'member_patch',
+      targetIsSuperAdmin: true,
+      targetMemberId: 'sa-member-1',
+      actorMemberId: 'sa-member-1',
+      actorRoles: ['super_admin'],
+      requestedStatus: 'inactive',
+    });
+    expect(blockedSelfInactive.allowed).toBe(false);
+
+    const blockedSelfDisabled = validateSuperAdminMutation({
+      action: 'account_update',
+      targetIsSuperAdmin: true,
+      targetMemberId: 'sa-member-1',
+      actorMemberId: 'sa-member-1',
+      actorRoles: ['super_admin'],
+      requestedStatus: 'disabled',
+    });
+    expect(blockedSelfDisabled.allowed).toBe(false);
   });
 });

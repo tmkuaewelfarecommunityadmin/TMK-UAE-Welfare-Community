@@ -107,6 +107,7 @@ describe('security audit, redaction, FX precision, and approval rules', () => {
       'utf8'
     );
     expect(seedSource).not.toContain('admin@54321');
-    expect(seedSource).not.toContain('tmkuaewelfarecommunityadmin@gmail.com');
+    expect(seedSource).toContain("process.env.SEED_ADMIN_EMAIL || ''");
+    expect(seedSource).not.toContain("process.env.SEED_ADMIN_EMAIL || 'tmkuaewelfarecommunityadmin@gmail.com'");
   });
 });

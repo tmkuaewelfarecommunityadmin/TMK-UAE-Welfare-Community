@@ -35,6 +35,7 @@ import {
   type WebPushState,
 } from './shared/pwa/pushClient';
 import type { SiteConfig } from './shared/siteConfig';
+import { hasAdminRole } from './shared/roles';
 import { LandingDesignView } from './features/admin/LandingDesignView';
 import { StreetsManager } from './features/admin/StreetsManager';
 import { AssistanceView } from './features/assistance/AssistanceView';
@@ -171,7 +172,9 @@ export default function App() {
   }, [fetchCurrentProfile]);
 
   const hasNotificationAccess = Boolean(
-    user?.roles.some((r) => r === 'committee_member' || r === 'treasurer' || r === 'admin')
+    user &&
+      (hasAdminRole(user.roles) ||
+        user.roles.some((r) => r === 'committee_member' || r === 'treasurer'))
   );
 
   const loadNotifications = useCallback(async () => {
@@ -294,7 +297,7 @@ export default function App() {
   const navItems = useMemo(() => {
     if (!user) return [];
     const roles = user.roles;
-    const isAdmin = roles.includes('admin');
+    const isAdmin = hasAdminRole(roles);
     const isCommittee = roles.includes('committee_member');
     const isTreasurer = roles.includes('treasurer');
     const isAuditor = roles.includes('auditor');
@@ -660,19 +663,19 @@ export default function App() {
             {activeTab === 'contributions' && <ContributionsView user={user} lang={lang} />}
             {activeTab === 'assistance' && <AssistanceView user={user} lang={lang} />}
             {activeTab === 'treasury' &&
-              (user.roles.includes('admin') ||
+              (hasAdminRole(user.roles) ||
                 user.roles.includes('treasurer') ||
                 user.roles.includes('auditor')) && <TreasuryView user={user} lang={lang} />}
             {activeTab === 'members' &&
-              (user.roles.includes('admin') ||
+              (hasAdminRole(user.roles) ||
                 user.roles.includes('committee_member') ||
                 user.roles.includes('treasurer') ||
                 user.roles.includes('auditor')) && <MembersView user={user} lang={lang} />}
             {activeTab === 'audit' &&
-              (user.roles.includes('admin') || user.roles.includes('auditor')) && (
+              (hasAdminRole(user.roles) || user.roles.includes('auditor')) && (
                 <AuditView lang={lang} />
               )}
-            {activeTab === 'landing' && user.roles.includes('admin') && (
+            {activeTab === 'landing' && hasAdminRole(user.roles) && (
               <LandingDesignView
                 user={user}
                 lang={lang}
@@ -680,7 +683,7 @@ export default function App() {
                 onConfigUpdated={(cfg) => setSiteConfig(cfg)}
               />
             )}
-            {activeTab === 'streets' && user.roles.includes('admin') && (
+            {activeTab === 'streets' && hasAdminRole(user.roles) && (
               <div className="space-y-6">
                 <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
                   {t.manageStreets}

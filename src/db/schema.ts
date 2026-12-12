@@ -43,7 +43,7 @@ export const members = pgTable('members', {
 // 2. Roles
 export const roles = pgTable('roles', {
   id: uuid('id').defaultRandom().primaryKey(),
-  code: text('code').notNull().unique(), // 'admin' | 'committee_member' | 'treasurer' | 'member' | 'auditor'
+  code: text('code').notNull().unique(), // 'super_admin' | 'admin' | 'committee_member' | 'treasurer' | 'member' | 'auditor'
   displayNameEn: text('display_name_en').notNull(),
   displayNameTa: text('display_name_ta').notNull(),
 });

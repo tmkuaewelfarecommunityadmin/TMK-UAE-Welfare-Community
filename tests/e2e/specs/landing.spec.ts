@@ -61,14 +61,20 @@ test.describe('Landing Page & Public Workflows Spec', () => {
     await expect(page.getByText(/Human Verification/i)).toHaveCount(0);
   });
 
-  test('request tracker uses request number only without tracking tokens or leaking data', async ({
+  test('request tracker uses date and 6-digit sequence number without tracking tokens or leaking data', async ({
     page,
   }) => {
     const landing = new LandingDriver(page);
     await landing.goto();
+    await landing.setViewport(375, 812);
     await landing.openTrackTab();
+    await landing.assertFitsViewportWidth('track-mobile-375');
     await expect(page.getByText(/Private Tracking Token/i)).toHaveCount(0);
-    await landing.submitTrackerLookup('REQ-000000-XXXXXX');
+
+    await page.getByTestId('track-date-input').fill('2026-01-01');
+    await page.getByTestId('track-sequence-input').fill('999999');
+    await expect(page.getByTestId('track-composed-preview')).toHaveText('20260101999999');
+    await page.locator('form button[type="submit"]').click();
 
     await expect(
       page.getByText(/No matching assistance request|Invalid|not found/i)

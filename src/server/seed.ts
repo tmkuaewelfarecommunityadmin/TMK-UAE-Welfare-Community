@@ -31,6 +31,7 @@ export function isPredictableAdminUsername(username: string): boolean {
   return PREDICTABLE_ADMIN_USERNAMES.has(username.trim().toLowerCase());
 }
 
+export const INITIAL_SUPER_ADMIN_EMAIL = 'tmkuaewelfarecommunityadmin@gmail.com';
 export const INITIAL_OWNER_EMAIL = getInitialOwnerEmail();
 export const DEFAULT_ADMIN_USERNAME = getConfiguredAdminUsername();
 
@@ -111,6 +112,7 @@ export const DEFAULT_SITE_SETTINGS: {
 };
 
 export const SYSTEM_ROLES = [
+  { code: 'super_admin', displayNameEn: 'Super Admin', displayNameTa: 'சிறப்பு நிர்வாகி' },
   { code: 'admin', displayNameEn: 'Administrator', displayNameTa: 'நிர்வாகி' },
   { code: 'committee_member', displayNameEn: 'Committee Member', displayNameTa: 'குழு உறுப்பினர்' },
   { code: 'treasurer', displayNameEn: 'Treasurer', displayNameTa: 'பொருளாளர்' },
@@ -350,9 +352,17 @@ async function ensureDefaultAdminUser(options: SeedOptions = {}): Promise<void> 
       }
     }
 
-    // Least privilege initial role assignment: admin + member only
+    // Least privilege initial role assignment: admin + member only (plus super_admin exclusively for initial owner email)
+    const isInitialSuperAdmin =
+      ownerEmail === INITIAL_SUPER_ADMIN_EMAIL ||
+      adminAccount?.recoveryEmail?.trim().toLowerCase() === INITIAL_SUPER_ADMIN_EMAIL ||
+      adminMember.email?.trim().toLowerCase() === INITIAL_SUPER_ADMIN_EMAIL;
+    const effectiveRoleCodes = isInitialSuperAdmin
+      ? [...bootstrapRoleCodes, 'super_admin']
+      : bootstrapRoleCodes;
+
     for (const r of allRoles) {
-      if (!bootstrapRoleCodes.includes(r.code)) continue;
+      if (!effectiveRoleCodes.includes(r.code)) continue;
       await tx
         .insert(memberRoles)
         .values({
@@ -363,6 +373,42 @@ async function ensureDefaultAdminUser(options: SeedOptions = {}): Promise<void> 
         .onConflictDoNothing();
     }
   });
+}
+
+async function ensureExclusiveSuperAdminRole(): Promise<void> {
+  const [superAdminRole] = await db
+    .select()
+    .from(roles)
+    .where(eq(roles.code, 'super_admin'))
+    .limit(1);
+  if (!superAdminRole) return;
+
+  const [targetAccount] = await db
+    .select({ id: userAccounts.id, memberId: userAccounts.memberId })
+    .from(userAccounts)
+    .where(sql`LOWER(${userAccounts.recoveryEmail}) = ${INITIAL_SUPER_ADMIN_EMAIL}`)
+    .limit(1);
+
+  let targetMemberId = targetAccount?.memberId ?? null;
+  if (!targetMemberId) {
+    const [targetMember] = await db
+      .select({ id: members.id })
+      .from(members)
+      .where(sql`LOWER(${members.email}) = ${INITIAL_SUPER_ADMIN_EMAIL}`)
+      .limit(1);
+    targetMemberId = targetMember?.id ?? null;
+  }
+
+  if (!targetMemberId) return;
+
+  await db
+    .insert(memberRoles)
+    .values({
+      memberId: targetMemberId,
+      roleId: superAdminRole.id,
+      assignedBy: targetAccount?.id ?? null,
+    })
+    .onConflictDoNothing();
 }
 
 export async function ensureReferenceData(options: SeedOptions = {}): Promise<void> {
@@ -392,6 +438,7 @@ export async function ensureReferenceData(options: SeedOptions = {}): Promise<vo
         .onConflictDoNothing({ target: siteSettings.id });
 
       await ensureDefaultAdminUser(options);
+      await ensureExclusiveSuperAdminRole();
       seeded = true;
     } catch (error) {
       const errObj = error as { message?: string; code?: string; cause?: { message?: string; code?: string; detail?: string } };

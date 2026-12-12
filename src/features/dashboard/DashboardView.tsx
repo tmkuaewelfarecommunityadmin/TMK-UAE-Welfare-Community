@@ -4,6 +4,7 @@ import { apiFetch } from '../../shared/api/client';
 import { StatusText, formatMoney } from '../../shared/components/StatusText';
 import type { Language } from '../../shared/i18n/translations';
 import { translations } from '../../shared/i18n/translations';
+import { hasAdminRole, type RoleCode } from '../../shared/roles';
 import {
   MonthlyContributionTrendsChart,
   type MonthlyTrendPoint,
@@ -19,7 +20,7 @@ export interface UserSession {
   fullNameTa: string | null;
   avatarUrl?: string | null;
   preferredLanguage?: 'en' | 'ta';
-  roles: Array<'admin' | 'committee_member' | 'treasurer' | 'member' | 'auditor'>;
+  roles: RoleCode[];
   authMethod?: 'sso' | 'password';
 }
 
@@ -169,9 +170,9 @@ export const DashboardView: React.FC<{
   const verifiedSubLabel =
     period === 'all_time' ? t.allTimeVerified : `${activePeriodLabel} ${t.periodVerified}`;
 
-  const canViewTreasury = user.roles.some((r) =>
-    ['admin', 'treasurer', 'auditor'].includes(r)
-  );
+  const canViewTreasury =
+    hasAdminRole(user.roles) ||
+    user.roles.some((r) => ['treasurer', 'auditor'].includes(r));
   const showOwnDues =
     data?.ownSummary.hasMemberRole !== false && !data?.ownSummary.isNonContributor;
 

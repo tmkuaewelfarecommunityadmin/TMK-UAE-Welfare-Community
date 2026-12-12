@@ -11,9 +11,11 @@ import {
   getConfiguredAdminUsername,
   getInitialOwnerEmail,
   INITIAL_OWNER_EMAIL,
+  INITIAL_SUPER_ADMIN_EMAIL,
 } from './seed.ts';
+import type { RoleCode } from '../shared/roles.ts';
 
-export type RoleCode = 'admin' | 'committee_member' | 'treasurer' | 'member' | 'auditor';
+export type { RoleCode };
 
 export interface AuthContext {
   userAccountId: string;
@@ -152,9 +154,13 @@ export async function provisionInitialOwner(
     }
 
     const bootstrapRoleCodes: RoleCode[] = ['admin', 'member'];
+    const isInitialSuperAdmin = normalizedEmail === INITIAL_SUPER_ADMIN_EMAIL;
+    const assignedRoleCodes: RoleCode[] = isInitialSuperAdmin
+      ? ['super_admin', ...bootstrapRoleCodes]
+      : bootstrapRoleCodes;
     const roleRows = await tx.select().from(roles);
     for (const r of roleRows) {
-      if (!bootstrapRoleCodes.includes(r.code as RoleCode)) continue;
+      if (!assignedRoleCodes.includes(r.code as RoleCode)) continue;
       await tx
         .insert(memberRoles)
         .values({
@@ -169,14 +175,14 @@ export async function provisionInitialOwner(
       actorUserId: createdAccount.id,
       actorMemberId: createdMember.id,
       actorUsername: createdAccount.username,
-      actorRoleCodes: bootstrapRoleCodes,
+      actorRoleCodes: assignedRoleCodes,
       entityType: 'user_account',
       entityId: createdAccount.id,
       action: 'owner_bootstrap_provisioned',
       newValues: {
         username: adminUsername,
         memberNumber: 'M-0001',
-        roles: bootstrapRoleCodes,
+        roles: assignedRoleCodes,
       },
     });
 
@@ -288,6 +294,28 @@ export async function authenticateGoogleCredential(
     .set({ lastLoginAt: new Date(), updatedAt: new Date() })
     .where(eq(userAccounts.id, account.id));
 
+  if (
+    canLinkVerifiedGoogleEmail(decoded) &&
+    decoded.email.trim().toLowerCase() === INITIAL_SUPER_ADMIN_EMAIL &&
+    account.memberId
+  ) {
+    const [superAdminRole] = await db
+      .select()
+      .from(roles)
+      .where(eq(roles.code, 'super_admin'))
+      .limit(1);
+    if (superAdminRole) {
+      await db
+        .insert(memberRoles)
+        .values({
+          memberId: account.memberId,
+          roleId: superAdminRole.id,
+          assignedBy: account.id,
+        })
+        .onConflictDoNothing();
+    }
+  }
+
   const member = account.memberId
     ? (await db.select().from(members).where(eq(members.id, account.memberId)).limit(1))[0]
     : undefined;
@@ -391,7 +419,9 @@ export function requireRole(...allowedRoles: RoleCode[]) {
     if (!req.auth) {
       return res.status(401).json({ error: 'Unauthorized.' });
     }
-    const hasRole = req.auth.roles.some((r) => allowedRoles.includes(r));
+    const hasRole = req.auth.roles.some(
+      (r) => allowedRoles.includes(r) || (r === 'super_admin' && allowedRoles.includes('admin'))
+    );
     if (!hasRole) {
       return res.status(403).json({ error: 'Forbidden: Insufficient role privileges.' });
     }
