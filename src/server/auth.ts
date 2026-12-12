@@ -433,7 +433,8 @@ export function requireSsoForPrivileged(req: AuthedRequest, res: Response, next:
   if (!req.auth) {
     return res.status(401).json({ error: 'Unauthorized.' });
   }
-  if (req.auth.authMethod !== 'sso') {
+  const isSuperAdmin = req.auth.roles.includes('super_admin');
+  if (req.auth.authMethod !== 'sso' && !isSuperAdmin) {
     return res.status(403).json({
       error:
         'Forbidden: Approval and privileged actions require signing in with Google SSO.',

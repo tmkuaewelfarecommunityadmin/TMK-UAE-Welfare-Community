@@ -142,7 +142,7 @@ const MemberStatusBadge: React.FC<{ status: 'active' | 'inactive'; lang: Languag
 
 export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ user, lang }) => {
   const t = translations[lang];
-  const isSso = user.authMethod === 'sso';
+  const isSso = user.authMethod === 'sso' || isSuperAdminRole(user.roles);
   const isAdmin = hasAdminRole(user.roles);
   const hasMemberAdminRole = isAdmin || user.roles.includes('committee_member');
   const canEditMembers = hasMemberAdminRole && isSso;
@@ -518,9 +518,7 @@ export const MembersView: React.FC<{ user: UserSession; lang: Language }> = ({ u
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {filtered.map((m) => {
                   const rowIsSuperAdmin = m.roles.includes('super_admin');
-                  const isSelfSuperAdmin =
-                    rowIsSuperAdmin && isSuperAdminRole(user.roles) && user.memberId === m.id;
-                  const canModifyRow = !rowIsSuperAdmin || isSelfSuperAdmin;
+                  const canModifyRow = !rowIsSuperAdmin || isSuperAdminRole(user.roles);
                   return (
                   <tr key={m.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td className="px-4 py-3">

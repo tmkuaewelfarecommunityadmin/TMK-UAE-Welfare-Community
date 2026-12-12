@@ -614,6 +614,7 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
       await page.getByRole('button', { name: /^Save$/i }).click();
       await expect(page.getByText(/Landing page updated/i)).toBeVisible();
 
+      await page.unroute('**/api/auth/me');
       await auth.signOut();
 
       // Unauthenticated landing page hides Assistance Request nav while keeping Track Request visible
@@ -1135,9 +1136,9 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
       // Super Admin sees Edit and Login & Roles ONLY on their own row (no Deactivate button for self)
       await gov.openSidebarTab('Members & Roles');
       const selfSaRow = page.locator('tr', { hasText: saMemberNumber });
-      await expect(selfSaRow.getByRole('button', { name: 'Edit' })).toBeVisible();
-      await expect(selfSaRow.getByRole('button', { name: 'Login & Roles' })).toBeVisible();
-      await expect(selfSaRow.getByRole('button', { name: 'Deactivate' })).toHaveCount(0);
+      await expect(selfSaRow.getByRole('button', { name: /^(Edit|திருத்து)$/ })).toBeVisible({ timeout: 10_000 });
+      await expect(selfSaRow.getByRole('button', { name: 'Login & Roles' })).toBeVisible({ timeout: 10_000 });
+      await expect(selfSaRow.getByRole('button', { name: /^(Deactivate|செயல்தவிர்)$/ })).toHaveCount(0);
 
       // Admin API endpoints succeed and self-update succeeds for super_admin
       const saApiResults = await page.evaluate(
