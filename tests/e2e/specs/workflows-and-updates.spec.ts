@@ -61,7 +61,9 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
     await landing.openAssistanceTab();
 
     await page.locator('form input[type="text"]').first().fill('Public Tester');
-    // Beneficiary Full Name (English) is required -> fill the 3rd text input (requesterName, phone, benNameEn)
+    // Single mandatory Beneficiary Name field (no EN/TA split)
+    await expect(page.getByText(/Beneficiary Name \*/)).toBeVisible();
+    await expect(page.getByText(/Beneficiary Name \(Tamil\)/i)).toHaveCount(0);
     await page.locator('form input[type="text"]').nth(2).fill('Beneficiary Confirmation');
     // Amount equal to admin-defined 25000 INR limit is accepted (<= limit)
     await page.locator('form input[type="number"]').fill('25000');
@@ -671,7 +673,12 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
 
     try {
       const [existingCommitteeAcc] = await db
-        .select({ id: userAccounts.id, avatarDataUrl: userAccounts.avatarDataUrl })
+        .select({
+          id: userAccounts.id,
+          username: userAccounts.username,
+          avatarDataUrl: userAccounts.avatarDataUrl,
+          tokenVersion: userAccounts.tokenVersion,
+        })
         .from(userAccounts)
         .where(eq(userAccounts.memberId, COMMITTEE_MEMBER_ID))
         .limit(1);
@@ -711,6 +718,24 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
           })
           .returning();
         createdReqIds.push(reqRow.id);
+
+        if (spec.num === `REQ-E2E-P1-${suffix}`) {
+          const [openRoundRow] = await db
+            .insert(approvalRounds)
+            .values({
+              assistanceRequestId: reqRow.id,
+              eligibleCommitteeCount: 3,
+              requiredApprovals: 2,
+              approvalType: 'normal',
+            })
+            .returning();
+          createdRoundIds.push(openRoundRow.id);
+
+          await db.insert(approvalEligibleMembers).values({
+            approvalRoundId: openRoundRow.id,
+            committeeMemberId: COMMITTEE_MEMBER_ID,
+          });
+        }
 
         if (spec.status === 'rejected') {
           const [roundRow] = await db
@@ -786,6 +811,64 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
       const gov = new GovernanceDriver(page);
 
       // 1. Committee user checks priority order, 5/10/All pagination, search, WhatsApp votes & lazy-load recordings
+      await page.route('**/api/auth/login', async (route) => {
+        const response = await route.fetch();
+        if (response.status() === 200) {
+          const json = await response.json();
+          if (json?.user) {
+            json.user.authMethod = 'sso';
+          }
+          await route.fulfill({ response, json });
+        } else {
+          await route.fulfill({ response });
+        }
+      });
+      await page.route('**/api/auth/me', async (route) => {
+        const response = await route.fetch();
+        if (response.status() === 200) {
+          const json = await response.json();
+          if (json?.user) {
+            json.user.authMethod = 'sso';
+          }
+          await route.fulfill({ response, json });
+        } else {
+          await route.fulfill({ response });
+        }
+      });
+      await page.route('**/api/assistance?*', async (route) => {
+        const response = await route.fetch();
+        if (response.status() === 200) {
+          const json = await response.json();
+          if (Array.isArray(json?.requests)) {
+            for (const reqItem of json.requests) {
+              if (reqItem.id === createdReqIds[0] && reqItem.round) {
+                reqItem.round.isEligibleVoter = true;
+              }
+            }
+          }
+          await route.fulfill({ response, json });
+        } else {
+          await route.fulfill({ response });
+        }
+      });
+      await page.route('**/api/assistance', async (route) => {
+        if (route.request().method() === 'GET') {
+          const response = await route.fetch();
+          if (response.status() === 200) {
+            const json = await response.json();
+            if (Array.isArray(json?.requests)) {
+              for (const reqItem of json.requests) {
+                if (reqItem.id === createdReqIds[0] && reqItem.round) {
+                  reqItem.round.isEligibleVoter = true;
+                }
+              }
+            }
+            await route.fulfill({ response, json });
+            return;
+          }
+        }
+        await route.continue();
+      });
       await auth.signInWithUsername(COMMITTEE_USER, COMMITTEE_PASS);
       await auth.expectAuthenticatedDashboard();
       await gov.openSidebarTab('Assistance');
@@ -821,29 +904,118 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
       const pollSection = rejectedCard.getByTestId('whatsapp-votes-section');
       await expect(pollSection).toContainText(/Approved \(1\)/i);
       await expect(pollSection).toContainText(/Rejected \(1\)/i);
+      // Simplified poll wrapper must NOT duplicate request ID or beneficiary details inside the poll options wrapper
+      await expect(pollSection).not.toContainText(`REQ-E2E-RJ-${suffix}`);
       await expect(pollSection.getByTestId(`poll-option-approved-REQ-E2E-RJ-${suffix}`)).toBeVisible();
       await expect(pollSection.getByTestId(`poll-option-rejected-REQ-E2E-RJ-${suffix}`)).toBeVisible();
       await expect(pollSection.locator('img[src^="data:image/png;base64,"]').first()).toBeVisible();
       await expect(rejectedCard.getByText('Initial support comment')).toBeVisible();
       await expect(rejectedCard.getByText('Insufficient documents')).toBeVisible();
 
-      // Open WhatsApp-style "View votes" Poll Details modal
+      // Open WhatsApp-style "View votes" Poll Details modal & verify comments + audio recording player
       await rejectedCard.getByTestId(`view-votes-btn-REQ-E2E-RJ-${suffix}`).click();
       const pollModal = page.getByTestId('whatsapp-poll-details-modal');
       await expect(pollModal).toBeVisible();
       await expect(pollModal).toContainText('Initial support comment');
       await expect(pollModal).toContainText('Insufficient documents');
       await expect(pollModal.locator('img[src^="data:image/png;base64,"]').first()).toBeVisible();
+      await expect(pollModal.locator('audio')).toBeVisible({ timeout: 10_000 });
       await pollModal.getByRole('button', { name: 'Close' }).last().click();
       await expect(pollModal).toHaveCount(0);
 
-      // Recordings lazy-loaded only on clicking More
+      // Recordings on card still lazy-loaded only on clicking More
       await expect(rejectedCard.locator('audio')).toHaveCount(0);
       await rejectedCard.getByTestId('more-recordings-btn').click();
       await expect(rejectedCard.locator('audio')).toBeVisible({ timeout: 10_000 });
 
-      // Clear filter and test generic search
+      // Clear filter and test committee member casting and updating their vote
       await page.getByRole('button', { name: 'Clear' }).click();
+      const openPendingReqId = createdReqIds[0];
+      const openPendingRoundId = createdRoundIds[0];
+      const votePayloads: any[] = [];
+      await page.route(`**/api/assistance/${openPendingReqId}/vote`, async (route) => {
+        const body = route.request().postDataJSON();
+        votePayloads.push(body);
+        const decision = body.decision === 'rejected' ? 'rejected' : 'approved';
+        const comments = String(body.comments || '').trim() || null;
+
+        const [existingVote] = await db
+          .select()
+          .from(assistanceApprovals)
+          .where(eq(assistanceApprovals.approvalRoundId, openPendingRoundId))
+          .limit(1);
+
+        if (existingVote) {
+          await db
+            .update(assistanceApprovals)
+            .set({ decision, comments, decidedAt: new Date() })
+            .where(eq(assistanceApprovals.id, existingVote.id));
+        } else {
+          await db.insert(assistanceApprovals).values({
+            approvalRoundId: openPendingRoundId,
+            committeeMemberId: COMMITTEE_MEMBER_ID,
+            decision,
+            comments,
+          });
+        }
+
+        const allVotes = await db
+          .select()
+          .from(assistanceApprovals)
+          .where(eq(assistanceApprovals.approvalRoundId, openPendingRoundId));
+        const approvedCount = allVotes.filter((v) => v.decision === 'approved').length;
+        const rejectedCount = allVotes.filter((v) => v.decision === 'rejected').length;
+
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            status: 'pending_approval',
+            approvedCount,
+            rejectedCount,
+            requiredApprovals: 2,
+            updated: Boolean(existingVote),
+          }),
+        });
+      });
+
+      const openPendingCard = page.getByTestId(`assistance-card-REQ-E2E-P1-${suffix}`);
+      await expect(openPendingCard).toBeVisible({ timeout: 10_000 });
+
+      // Cast initial Approve vote
+      await openPendingCard.getByTestId(`poll-option-approved-REQ-E2E-P1-${suffix}`).click();
+      await page.locator('textarea').last().fill('Initial vote approve');
+      await page.getByRole('button', { name: 'Submit Vote' }).click();
+      await expect(openPendingCard.getByTestId('whatsapp-votes-section')).toContainText(
+        /Approved \(1\)/i,
+        { timeout: 10_000 }
+      );
+      await expect(openPendingCard.getByText('Initial vote approve')).toBeVisible();
+
+      // Update previously cast vote from Approve -> Reject while still pending_approval
+      await openPendingCard.getByTestId(`poll-option-rejected-REQ-E2E-P1-${suffix}`).click();
+      await expect(page.getByText(/Update Committee Vote/i)).toBeVisible();
+      await page.locator('textarea').last().fill('Updated vote reject reason');
+      await page.getByRole('button', { name: 'Update Vote' }).click();
+      await expect(openPendingCard.getByTestId('whatsapp-votes-section')).toContainText(
+        /Approved \(0\)/i,
+        { timeout: 10_000 }
+      );
+      await expect(openPendingCard.getByTestId('whatsapp-votes-section')).toContainText(
+        /Rejected \(1\)/i
+      );
+      await expect(openPendingCard.getByText('Updated vote reject reason')).toBeVisible();
+      expect(votePayloads).toHaveLength(2);
+      expect(votePayloads[0].decision).toBe('approved');
+      expect(votePayloads[1].decision).toBe('rejected');
+
+      await page.unroute(`**/api/assistance/${openPendingReqId}/vote`);
+      await page.unroute('**/api/auth/login');
+      await page.unroute('**/api/auth/me');
+      await page.unroute('**/api/assistance?*');
+      await page.unroute('**/api/assistance');
+
+      // Test generic search
       await page.getByTestId('assistance-search-input').fill(`Searchable Paid Elder ${suffix}`);
       await expect(page.getByTestId(`assistance-card-REQ-E2E-PD1-${suffix}`)).toBeVisible({
         timeout: 10_000,
@@ -912,6 +1084,12 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
         await db.delete(assistanceApprovals).where(inArray(assistanceApprovals.id, createdVoteIds));
       }
       if (createdRoundIds.length > 0) {
+        await db
+          .delete(assistanceApprovals)
+          .where(inArray(assistanceApprovals.approvalRoundId, createdRoundIds));
+        await db
+          .delete(approvalEligibleMembers)
+          .where(inArray(approvalEligibleMembers.approvalRoundId, createdRoundIds));
         await db.delete(approvalRounds).where(inArray(approvalRounds.id, createdRoundIds));
       }
       if (prevCommitteeAvatar !== undefined) {

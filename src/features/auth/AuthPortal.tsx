@@ -75,8 +75,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   // Public Assistance Request state
   const [pubReqName, setPubReqName] = useState('');
   const [pubReqPhone, setPubReqPhone] = useState('');
-  const [benNameEn, setBenNameEn] = useState('');
-  const [benNameTa, setBenNameTa] = useState('');
+  const [benName, setBenName] = useState('');
   const [familyNameEn, setFamilyNameEn] = useState('');
   const [streetEn, setStreetEn] = useState('');
   const [reqAmount, setReqAmount] = useState('');
@@ -344,8 +343,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
         body: JSON.stringify({
           publicRequesterName: pubReqName,
           publicRequesterPhone: pubReqPhone,
-          beneficiaryNameEn: benNameEn,
-          beneficiaryNameTa: benNameTa,
+          beneficiaryName: benName,
+          beneficiaryNameEn: benName,
           familyNameEn,
           streetEn,
           requestedAmount: parsedAmount,
@@ -366,8 +365,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       setTrackError(null);
       setPubReqName('');
       setPubReqPhone('');
-      setBenNameEn('');
-      setBenNameTa('');
+      setBenName('');
       setFamilyNameEn('');
       setStreetEn('');
       setReqAmount('');
@@ -968,24 +966,13 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    {t.beneficiaryNameEn} *
+                    {t.beneficiaryName} *
                   </label>
                   <input
                     type="text"
                     required
-                    value={benNameEn}
-                    onChange={(e) => setBenNameEn(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    {t.beneficiaryNameTa}
-                  </label>
-                  <input
-                    type="text"
-                    value={benNameTa}
-                    onChange={(e) => setBenNameTa(e.target.value)}
+                    value={benName}
+                    onChange={(e) => setBenName(e.target.value)}
                     className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
                   />
                 </div>

@@ -75,8 +75,17 @@ interface AssistanceItem {
     rejectionsCount: number;
     isEligibleVoter: boolean;
     hasVoted: boolean;
+    myVote?: {
+      id: string;
+      committeeMemberId?: string;
+      decision: string;
+      comments: string | null;
+      voiceAttachmentId: string | null;
+      voiceFileName: string | null;
+    } | null;
     votes: Array<{
       id: string;
+      committeeMemberId?: string;
       memberNameEn: string;
       memberNameTa: string | null;
       memberAvatarUrl?: string | null;
@@ -236,8 +245,7 @@ export const AssistanceView: React.FC<{
 
   // Create form
   const [showCreate, setShowCreate] = useState(false);
-  const [benNameEn, setBenNameEn] = useState('');
-  const [benNameTa, setBenNameTa] = useState('');
+  const [benName, setBenName] = useState('');
   const [familyNameEn, setFamilyNameEn] = useState('');
   const [streetEn, setStreetEn] = useState('');
   const [amount, setAmount] = useState('');
@@ -267,8 +275,7 @@ export const AssistanceView: React.FC<{
 
   // Admin / Committee Edit Assistance Request modal
   const [editTarget, setEditTarget] = useState<AssistanceItem | null>(null);
-  const [editBenEn, setEditBenEn] = useState('');
-  const [editBenTa, setEditBenTa] = useState('');
+  const [editBen, setEditBen] = useState('');
   const [editFamilyEn, setEditFamilyEn] = useState('');
   const [editStreetEn, setEditStreetEn] = useState('');
   const [editReqName, setEditReqName] = useState('');
@@ -287,10 +294,15 @@ export const AssistanceView: React.FC<{
   const [voteTarget, setVoteTarget] = useState<{
     item: AssistanceItem;
     decision: 'approved' | 'rejected';
+    isUpdate?: boolean;
   } | null>(null);
   const [voteMode, setVoteMode] = useState<'text' | 'voice'>('text');
   const [voteComment, setVoteComment] = useState('');
   const [voteVoice, setVoteVoice] = useState<AttachmentPayload | null>(null);
+  const [existingVoteVoice, setExistingVoteVoice] = useState<{
+    id: string;
+    fileName: string | null;
+  } | null>(null);
   const [voicePreviewUrl, setVoicePreviewUrl] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
@@ -456,8 +468,8 @@ export const AssistanceView: React.FC<{
       const res = await apiFetch<{ request: { requestNumber: string } }>('/api/assistance', {
         method: 'POST',
         body: JSON.stringify({
-          beneficiaryNameEn: benNameEn,
-          beneficiaryNameTa: benNameTa,
+          beneficiaryName: benName,
+          beneficiaryNameEn: benName,
           familyNameEn,
           streetEn,
           requestedAmount: Number(amount),
@@ -470,8 +482,7 @@ export const AssistanceView: React.FC<{
         }),
       });
       setShowCreate(false);
-      setBenNameEn('');
-      setBenNameTa('');
+      setBenName('');
       setFamilyNameEn('');
       setStreetEn('');
       setAmount('');
@@ -699,15 +710,45 @@ export const AssistanceView: React.FC<{
     }
   };
 
+  const openVoteModal = (item: AssistanceItem, decision: 'approved' | 'rejected') => {
+    const existingMyVote =
+      item.round?.myVote ??
+      item.round?.votes.find(
+        (v) =>
+          (user.memberId && v.committeeMemberId === user.memberId) ||
+          (user.fullNameEn && v.memberNameEn === user.fullNameEn)
+      ) ??
+      null;
+    clearVoiceRecording();
+    setVoteComment(existingMyVote?.comments || '');
+    if (existingMyVote?.voiceAttachmentId) {
+      setExistingVoteVoice({
+        id: existingMyVote.voiceAttachmentId,
+        fileName: existingMyVote.voiceFileName,
+      });
+      setVoteMode(existingMyVote.comments ? 'text' : 'voice');
+    } else {
+      setExistingVoteVoice(null);
+      setVoteMode('text');
+    }
+    setVoteTarget({
+      item,
+      decision,
+      isUpdate: Boolean(existingMyVote),
+    });
+  };
+
   const handleVoteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!voteTarget || recording) return;
+    const keepingExistingVoice =
+      voteMode === 'voice' && !voteVoice && Boolean(existingVoteVoice);
     if (voteTarget.decision === 'rejected') {
       if (voteMode === 'text' && !voteComment.trim()) {
         setError('Please enter a review comment when rejecting.');
         return;
       }
-      if (voteMode === 'voice' && !voteVoice) {
+      if (voteMode === 'voice' && !voteVoice && !keepingExistingVoice) {
         setVoiceError('Please record or attach a voice note when rejecting.');
         return;
       }
@@ -716,22 +757,26 @@ export const AssistanceView: React.FC<{
     setError(null);
     setNotice(null);
     try {
-      const res = await apiFetch<{ status: string; approvedCount: number; requiredApprovals: number }>(
-        `/api/assistance/${voteTarget.item.id}/vote`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            decision: voteTarget.decision,
-            comments: voteMode === 'text' ? voteComment.trim() || undefined : undefined,
-            voiceAttachment: voteMode === 'voice' ? voteVoice || undefined : undefined,
-          }),
-        }
-      );
+      const res = await apiFetch<{
+        status: string;
+        approvedCount: number;
+        requiredApprovals: number;
+        updated?: boolean;
+      }>(`/api/assistance/${voteTarget.item.id}/vote`, {
+        method: 'POST',
+        body: JSON.stringify({
+          decision: voteTarget.decision,
+          comments: voteMode === 'text' ? voteComment.trim() || undefined : undefined,
+          voiceAttachment: voteMode === 'voice' ? voteVoice || undefined : undefined,
+          keepExistingVoice: keepingExistingVoice,
+        }),
+      });
       setNotice(
-        `Vote recorded (${res.approvedCount}/${res.requiredApprovals} approvals). Current status: ${res.status}.`
+        `${res.updated ? 'Vote updated' : 'Vote recorded'} (${res.approvedCount}/${res.requiredApprovals} approvals). Current status: ${res.status}.`
       );
       setVoteTarget(null);
       setVoteComment('');
+      setExistingVoteVoice(null);
       clearVoiceRecording();
       window.dispatchEvent(new CustomEvent('vwcf:assistance-updated'));
       await load();
@@ -802,8 +847,7 @@ export const AssistanceView: React.FC<{
 
   const openEditAssistanceModal = (item: AssistanceItem) => {
     setEditTarget(item);
-    setEditBenEn(item.beneficiaryNameEn || '');
-    setEditBenTa(item.beneficiaryNameTa || '');
+    setEditBen(item.beneficiaryNameEn || item.beneficiaryNameTa || '');
     setEditFamilyEn(item.familyNameEn || '');
     setEditStreetEn(item.streetEn || '');
     setEditReqName(item.publicRequesterName || '');
@@ -835,8 +879,8 @@ export const AssistanceView: React.FC<{
     setNotice(null);
     try {
       const payload: Record<string, any> = {
-        beneficiaryNameEn: editBenEn,
-        beneficiaryNameTa: editBenTa,
+        beneficiaryName: editBen,
+        beneficiaryNameEn: editBen,
         familyNameEn: editFamilyEn,
         streetEn: editStreetEn,
         publicRequesterName: editReqName,
@@ -1216,24 +1260,13 @@ export const AssistanceView: React.FC<{
           <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                {t.beneficiaryNameEn} *
+                {t.beneficiaryName} *
               </label>
               <input
                 type="text"
                 required
-                value={benNameEn}
-                onChange={(e) => setBenNameEn(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                {t.beneficiaryNameTa}
-              </label>
-              <input
-                type="text"
-                value={benNameTa}
-                onChange={(e) => setBenNameTa(e.target.value)}
+                value={benName}
+                onChange={(e) => setBenName(e.target.value)}
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
               />
             </div>
@@ -1447,9 +1480,7 @@ export const AssistanceView: React.FC<{
                       )}
                     </div>
                     <h3 className="mt-1.5 text-base font-semibold text-slate-900 dark:text-white">
-                      {lang === 'ta' && item.beneficiaryNameTa
-                        ? item.beneficiaryNameTa
-                        : item.beneficiaryNameEn}
+                      {item.beneficiaryNameEn || item.beneficiaryNameTa}
                       {item.familyNameEn ? ` · ${item.familyNameEn}` : ''}
                     </h3>
                     <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
@@ -1526,39 +1557,45 @@ export const AssistanceView: React.FC<{
                   <div className="flex flex-wrap items-center gap-1.5">
                     {isSso &&
                       item.status === 'pending_approval' &&
-                      item.round?.isEligibleVoter &&
-                      !item.round.hasVoted && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              clearVoiceRecording();
-                              setVoteMode('text');
-                              setVoteTarget({ item, decision: 'approved' });
-                              setVoteComment('');
-                            }}
-                            title={t.approve}
-                            aria-label={t.approve}
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-800 text-white hover:bg-emerald-900"
-                          >
-                            <Check className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              clearVoiceRecording();
-                              setVoteMode('text');
-                              setVoteTarget({ item, decision: 'rejected' });
-                              setVoteComment('');
-                            }}
-                            title={t.reject}
-                            aria-label={t.reject}
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-red-200 text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
-                          >
-                            <X className="h-4 w-4" />
-                          </button>
-                        </>
-                      )}
+                      item.round?.isEligibleVoter && (() => {
+                        const myCurrentDecision =
+                          item.round.myVote?.decision ??
+                          item.round.votes.find(
+                            (v) =>
+                              (user.memberId && v.committeeMemberId === user.memberId) ||
+                              (user.fullNameEn && v.memberNameEn === user.fullNameEn)
+                          )?.decision;
+                        return (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openVoteModal(item, 'approved')}
+                              title={t.approve}
+                              aria-label={t.approve}
+                              className={`inline-flex h-9 w-9 items-center justify-center rounded-lg transition ${
+                                myCurrentDecision === 'approved'
+                                  ? 'bg-emerald-800 text-white ring-2 ring-emerald-400/70 hover:bg-emerald-900'
+                                  : 'bg-emerald-800 text-white hover:bg-emerald-900'
+                              }`}
+                            >
+                              <Check className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openVoteModal(item, 'rejected')}
+                              title={t.reject}
+                              aria-label={t.reject}
+                              className={`inline-flex h-9 w-9 items-center justify-center rounded-lg border transition ${
+                                myCurrentDecision === 'rejected'
+                                  ? 'border-red-600 bg-red-600 text-white hover:bg-red-700'
+                                  : 'border-red-200 text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40'
+                              }`}
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          </>
+                        );
+                      })()}
 
                     {item.status === 'approved' && canExecutePayout && (
                       <button
@@ -1653,316 +1690,270 @@ export const AssistanceView: React.FC<{
                       const canVoteInPoll =
                         isSso &&
                         item.status === 'pending_approval' &&
-                        round.isEligibleVoter &&
-                        !round.hasVoted;
-                      const myVote = round.votes.find((v) =>
-                        user.fullNameEn && v.memberNameEn === user.fullNameEn
-                      );
-                      const senderName =
-                        item.publicRequesterName ||
-                        (lang === 'ta' && item.beneficiaryNameTa
-                          ? item.beneficiaryNameTa
-                          : item.beneficiaryNameEn);
-                      const pollTime = new Date(item.createdAt).toLocaleTimeString([], {
-                        hour: 'numeric',
-                        minute: '2-digit',
-                      });
+                        round.isEligibleVoter;
+                      const myVote =
+                        round.myVote ??
+                        round.votes.find(
+                          (v) =>
+                            (user.memberId && v.committeeMemberId === user.memberId) ||
+                            (user.fullNameEn && v.memberNameEn === user.fullNameEn)
+                        ) ??
+                        null;
 
                       const openVoteFromPoll = (decision: 'approved' | 'rejected') => {
                         if (!canVoteInPoll) return;
-                        clearVoiceRecording();
-                        setVoteMode('text');
-                        setVoteTarget({ item, decision });
-                        setVoteComment('');
+                        openVoteModal(item, decision);
                       };
 
                       return (
-                        <div className="rounded-xl bg-[#EFEAE2]/75 p-3 sm:p-4 dark:bg-slate-950/85">
-                          <div className="flex items-start gap-2.5">
-                            <span
-                              aria-hidden="true"
-                              className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-800 text-[11px] font-bold text-white shadow-xs"
-                            >
-                              {getVoterInitials(senderName)}
-                            </span>
+                        <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50/50 dark:border-slate-800 dark:bg-slate-950/50">
+                          <div className="px-4 py-3.5">
+                            {/* Poll Options (Approved & Rejected) */}
+                            <div className="space-y-3">
+                              {/* Option 1: Approved */}
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between gap-3">
+                                  <button
+                                    type="button"
+                                    data-testid={`poll-option-approved-${item.requestNumber}`}
+                                    disabled={!canVoteInPoll}
+                                    onClick={() => openVoteFromPoll('approved')}
+                                    aria-label={`Vote ${t.approvedVotesLabel}`}
+                                    className={`group flex min-w-0 items-center gap-2.5 text-left ${
+                                      canVoteInPoll ? 'cursor-pointer' : 'cursor-default'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition ${
+                                        myVote?.decision === 'approved'
+                                          ? 'border-[#00A884] bg-[#00A884] text-white'
+                                          : canVoteInPoll
+                                            ? 'border-slate-400 group-hover:border-[#00A884] dark:border-slate-500'
+                                            : 'border-slate-300 dark:border-slate-700'
+                                      }`}
+                                    >
+                                      {myVote?.decision === 'approved' && (
+                                        <Check className="h-3 w-3 stroke-[3]" />
+                                      )}
+                                    </span>
+                                    <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                                      {t.approvedVotesLabel} ({round.approvalsCount})
+                                    </span>
+                                  </button>
 
-                            <div className="min-w-0 flex-1 overflow-hidden rounded-2xl rounded-tl-sm border border-slate-200/90 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
-                              <div className="px-4 pt-3 pb-2.5">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="text-xs font-semibold text-amber-800 dark:text-amber-300">
-                                    {senderName}
-                                  </span>
-                                  <span className="font-mono text-[11px] tabular-nums text-slate-400">
-                                    {item.requestNumber}
-                                  </span>
-                                </div>
-
-                                <div className="mt-1.5 text-sm font-semibold text-slate-900 dark:text-white">
-                                  {lang === 'ta' && item.beneficiaryNameTa
-                                    ? item.beneficiaryNameTa
-                                    : item.beneficiaryNameEn}{' '}
-                                  ·{' '}
-                                  <span className="font-mono tabular-nums">
-                                    {formatMoney(item.requestedAmount, item.currencyCode)}
-                                  </span>
-                                </div>
-
-                                <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                                  <CheckCheck className="h-3.5 w-3.5 text-slate-400" />
-                                  <span>{t.pollSelectOneHint}</span>
-                                </div>
-
-                                {/* Poll Options (Approved & Rejected) */}
-                                <div className="mt-3.5 space-y-3.5">
-                                  {/* Option 1: Approved */}
-                                  <div className="space-y-1.5">
-                                    <div className="flex items-center justify-between gap-3">
-                                      <button
-                                        type="button"
-                                        data-testid={`poll-option-approved-${item.requestNumber}`}
-                                        disabled={!canVoteInPoll}
-                                        onClick={() => openVoteFromPoll('approved')}
-                                        aria-label={`Vote ${t.approvedVotesLabel}`}
-                                        className={`group flex min-w-0 items-center gap-2.5 text-left ${
-                                          canVoteInPoll ? 'cursor-pointer' : 'cursor-default'
-                                        }`}
-                                      >
-                                        <span
-                                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition ${
-                                            myVote?.decision === 'approved'
-                                              ? 'border-[#00A884] bg-[#00A884] text-white'
-                                              : canVoteInPoll
-                                                ? 'border-slate-400 group-hover:border-[#00A884] dark:border-slate-500'
-                                                : 'border-slate-300 dark:border-slate-700'
-                                          }`}
-                                        >
-                                          {myVote?.decision === 'approved' && (
-                                            <Check className="h-3 w-3 stroke-[3]" />
-                                          )}
-                                        </span>
-                                        <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                                          {t.approvedVotesLabel} ({round.approvalsCount})
-                                        </span>
-                                      </button>
-
-                                      <div className="flex shrink-0 items-center gap-2">
-                                        {approvedVotes.length > 0 && (
-                                          <div className="flex items-center -space-x-1.5">
-                                            {approvedVotes.slice(0, 3).map((v) => {
-                                              const vName =
-                                                lang === 'ta' && v.memberNameTa
-                                                  ? v.memberNameTa
-                                                  : v.memberNameEn;
-                                              return v.memberAvatarUrl ? (
-                                                <img
-                                                  key={v.id}
-                                                  src={v.memberAvatarUrl}
-                                                  alt={vName}
-                                                  title={vName}
-                                                  referrerPolicy="no-referrer"
-                                                  className="h-5 w-5 rounded-full object-cover ring-2 ring-white dark:ring-slate-900"
-                                                />
-                                              ) : (
-                                                <span
-                                                  key={v.id}
-                                                  title={vName}
-                                                  className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-100 text-[9px] font-bold text-emerald-900 ring-2 ring-white dark:bg-emerald-900 dark:text-emerald-100 dark:ring-slate-900"
-                                                >
-                                                  {getVoterInitials(vName)}
-                                                </span>
-                                              );
-                                            })}
-                                          </div>
-                                        )}
-                                        <span className="font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-200">
-                                          {round.approvalsCount}
-                                        </span>
-                                      </div>
-                                    </div>
-                                    <div className="pl-7">
-                                      <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200/85 dark:bg-slate-800">
-                                        <div
-                                          className="h-full rounded-full bg-[#00A884] transition-all duration-300 dark:bg-emerald-500"
-                                          style={{ width: `${approvedPct}%` }}
-                                        />
-                                      </div>
-                                    </div>
-                                  </div>
-
-                                  {/* Option 2: Rejected */}
-                                  <div className="space-y-1.5">
-                                    <div className="flex items-center justify-between gap-3">
-                                      <button
-                                        type="button"
-                                        data-testid={`poll-option-rejected-${item.requestNumber}`}
-                                        disabled={!canVoteInPoll}
-                                        onClick={() => openVoteFromPoll('rejected')}
-                                        aria-label={`Vote ${t.rejectedVotesLabel}`}
-                                        className={`group flex min-w-0 items-center gap-2.5 text-left ${
-                                          canVoteInPoll ? 'cursor-pointer' : 'cursor-default'
-                                        }`}
-                                      >
-                                        <span
-                                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition ${
-                                            myVote?.decision === 'rejected'
-                                              ? 'border-rose-600 bg-rose-600 text-white'
-                                              : canVoteInPoll
-                                                ? 'border-slate-400 group-hover:border-rose-600 dark:border-slate-500'
-                                                : 'border-slate-300 dark:border-slate-700'
-                                          }`}
-                                        >
-                                          {myVote?.decision === 'rejected' && (
-                                            <X className="h-3 w-3 stroke-[3]" />
-                                          )}
-                                        </span>
-                                        <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                                          {t.rejectedVotesLabel} ({round.rejectionsCount})
-                                        </span>
-                                      </button>
-
-                                      <div className="flex shrink-0 items-center gap-2">
-                                        {rejectedVotes.length > 0 && (
-                                          <div className="flex items-center -space-x-1.5">
-                                            {rejectedVotes.slice(0, 3).map((v) => {
-                                              const vName =
-                                                lang === 'ta' && v.memberNameTa
-                                                  ? v.memberNameTa
-                                                  : v.memberNameEn;
-                                              return v.memberAvatarUrl ? (
-                                                <img
-                                                  key={v.id}
-                                                  src={v.memberAvatarUrl}
-                                                  alt={vName}
-                                                  title={vName}
-                                                  referrerPolicy="no-referrer"
-                                                  className="h-5 w-5 rounded-full object-cover ring-2 ring-white dark:ring-slate-900"
-                                                />
-                                              ) : (
-                                                <span
-                                                  key={v.id}
-                                                  title={vName}
-                                                  className="flex h-5 w-5 items-center justify-center rounded-full bg-rose-100 text-[9px] font-bold text-rose-900 ring-2 ring-white dark:bg-rose-900 dark:text-rose-100 dark:ring-slate-900"
-                                                >
-                                                  {getVoterInitials(vName)}
-                                                </span>
-                                              );
-                                            })}
-                                          </div>
-                                        )}
-                                        <span className="font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-200">
-                                          {round.rejectionsCount}
-                                        </span>
-                                      </div>
-                                    </div>
-                                    <div className="pl-7">
-                                      <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200/85 dark:bg-slate-800">
-                                        <div
-                                          className="h-full rounded-full bg-rose-500 transition-all duration-300"
-                                          style={{ width: `${rejectedPct}%` }}
-                                        />
-                                      </div>
-                                    </div>
-                                  </div>
-                                </div>
-
-                                {/* Inline voter remarks & vote timestamps */}
-                                {round.votes.length === 0 ? (
-                                  <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
-                                    {t.noCommitteeVotesYet}
-                                  </p>
-                                ) : (
-                                  <div className="mt-3.5 divide-y divide-slate-100 border-t border-slate-100 pt-2 dark:divide-slate-800 dark:border-slate-800">
-                                    {round.votes.map((v) => {
-                                      const isApproved = v.decision === 'approved';
-                                      const displayName =
-                                        lang === 'ta' && v.memberNameTa
-                                          ? v.memberNameTa
-                                          : v.memberNameEn;
-                                      return (
-                                        <div
-                                          key={v.id}
-                                          data-testid={`whatsapp-vote-${v.id}`}
-                                          className="flex items-start gap-2.5 py-2 text-xs"
-                                        >
-                                          {v.memberAvatarUrl ? (
+                                  <div className="flex shrink-0 items-center gap-2">
+                                    {approvedVotes.length > 0 && (
+                                      <div className="flex items-center -space-x-1.5">
+                                        {approvedVotes.slice(0, 3).map((v) => {
+                                          const vName =
+                                            lang === 'ta' && v.memberNameTa
+                                              ? v.memberNameTa
+                                              : v.memberNameEn;
+                                          return v.memberAvatarUrl ? (
                                             <img
+                                              key={v.id}
                                               src={v.memberAvatarUrl}
-                                              alt={displayName}
+                                              alt={vName}
+                                              title={vName}
                                               referrerPolicy="no-referrer"
-                                              className="mt-0.5 h-6 w-6 shrink-0 rounded-full object-cover"
+                                              className="h-5 w-5 rounded-full object-cover ring-2 ring-white dark:ring-slate-900"
                                             />
                                           ) : (
                                             <span
-                                              aria-hidden="true"
-                                              className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[9px] font-bold text-white ${
-                                                isApproved ? 'bg-emerald-800' : 'bg-rose-700'
-                                              }`}
+                                              key={v.id}
+                                              title={vName}
+                                              className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-100 text-[9px] font-bold text-emerald-900 ring-2 ring-white dark:bg-emerald-900 dark:text-emerald-100 dark:ring-slate-900"
                                             >
-                                              {getVoterInitials(displayName)}
+                                              {getVoterInitials(vName)}
                                             </span>
-                                          )}
-                                          <div className="min-w-0 flex-1">
-                                            <div className="flex flex-wrap items-center justify-between gap-2">
-                                              <div className="flex flex-wrap items-center gap-1.5">
-                                                <span className="font-semibold text-slate-900 dark:text-white">
-                                                  {displayName}
-                                                </span>
-                                                <span
-                                                  className={`inline-flex items-center gap-0.5 font-semibold ${
-                                                    isApproved
-                                                      ? 'text-[#008069] dark:text-emerald-400'
-                                                      : 'text-rose-700 dark:text-rose-400'
-                                                  }`}
-                                                >
-                                                  {isApproved ? (
-                                                    <CheckCheck className="h-3.5 w-3.5" />
-                                                  ) : (
-                                                    <XCircle className="h-3.5 w-3.5" />
-                                                  )}
-                                                  <span>
-                                                    {isApproved
-                                                      ? t.approvedVotesLabel
-                                                      : t.rejectedVotesLabel}
-                                                  </span>
-                                                </span>
-                                              </div>
-                                              <span className="font-mono text-[10px] tabular-nums text-slate-400">
-                                                {new Date(v.decidedAt).toLocaleString()}
-                                              </span>
-                                            </div>
-                                            {v.comments && (
-                                              <p className="mt-0.5 whitespace-pre-wrap text-xs text-slate-700 dark:text-slate-300">
-                                                {v.comments}
-                                              </p>
-                                            )}
-                                            {v.voiceAttachmentId && (
-                                              <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-emerald-800 dark:text-emerald-400">
-                                                <Mic className="h-3 w-3" />
-                                                <span>{v.voiceFileName || t.voiceNoteAttached}</span>
-                                              </div>
-                                            )}
-                                          </div>
-                                        </div>
-                                      );
-                                    })}
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                    <span className="font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-200">
+                                      {round.approvalsCount}
+                                    </span>
                                   </div>
-                                )}
-
-                                <div className="mt-2 text-right font-mono text-[10px] tabular-nums text-slate-400">
-                                  {pollTime}
+                                </div>
+                                <div className="pl-7">
+                                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200/85 dark:bg-slate-800">
+                                    <div
+                                      className="h-full rounded-full bg-[#00A884] transition-all duration-300 dark:bg-emerald-500"
+                                      style={{ width: `${approvedPct}%` }}
+                                    />
+                                  </div>
                                 </div>
                               </div>
 
-                              <button
-                                type="button"
-                                data-testid={`view-votes-btn-${item.requestNumber}`}
-                                onClick={() => setPollDetailsItem(item)}
-                                className="w-full border-t border-slate-100 py-2.5 text-center text-xs font-semibold text-[#008069] transition hover:bg-slate-50 dark:border-slate-800 dark:text-emerald-400 dark:hover:bg-slate-800/60"
-                              >
-                                {t.viewVotesLabel}
-                              </button>
+                              {/* Option 2: Rejected */}
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between gap-3">
+                                  <button
+                                    type="button"
+                                    data-testid={`poll-option-rejected-${item.requestNumber}`}
+                                    disabled={!canVoteInPoll}
+                                    onClick={() => openVoteFromPoll('rejected')}
+                                    aria-label={`Vote ${t.rejectedVotesLabel}`}
+                                    className={`group flex min-w-0 items-center gap-2.5 text-left ${
+                                      canVoteInPoll ? 'cursor-pointer' : 'cursor-default'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition ${
+                                        myVote?.decision === 'rejected'
+                                          ? 'border-rose-600 bg-rose-600 text-white'
+                                          : canVoteInPoll
+                                            ? 'border-slate-400 group-hover:border-rose-600 dark:border-slate-500'
+                                            : 'border-slate-300 dark:border-slate-700'
+                                      }`}
+                                    >
+                                      {myVote?.decision === 'rejected' && (
+                                        <X className="h-3 w-3 stroke-[3]" />
+                                      )}
+                                    </span>
+                                    <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                                      {t.rejectedVotesLabel} ({round.rejectionsCount})
+                                    </span>
+                                  </button>
+
+                                  <div className="flex shrink-0 items-center gap-2">
+                                    {rejectedVotes.length > 0 && (
+                                      <div className="flex items-center -space-x-1.5">
+                                        {rejectedVotes.slice(0, 3).map((v) => {
+                                          const vName =
+                                            lang === 'ta' && v.memberNameTa
+                                              ? v.memberNameTa
+                                              : v.memberNameEn;
+                                          return v.memberAvatarUrl ? (
+                                            <img
+                                              key={v.id}
+                                              src={v.memberAvatarUrl}
+                                              alt={vName}
+                                              title={vName}
+                                              referrerPolicy="no-referrer"
+                                              className="h-5 w-5 rounded-full object-cover ring-2 ring-white dark:ring-slate-900"
+                                            />
+                                          ) : (
+                                            <span
+                                              key={v.id}
+                                              title={vName}
+                                              className="flex h-5 w-5 items-center justify-center rounded-full bg-rose-100 text-[9px] font-bold text-rose-900 ring-2 ring-white dark:bg-rose-900 dark:text-rose-100 dark:ring-slate-900"
+                                            >
+                                              {getVoterInitials(vName)}
+                                            </span>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                    <span className="font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-200">
+                                      {round.rejectionsCount}
+                                    </span>
+                                  </div>
+                                </div>
+                                <div className="pl-7">
+                                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200/85 dark:bg-slate-800">
+                                    <div
+                                      className="h-full rounded-full bg-rose-500 transition-all duration-300"
+                                      style={{ width: `${rejectedPct}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              </div>
                             </div>
+
+                            {/* Votes summary rows */}
+                            {round.votes.length === 0 ? (
+                              <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+                                {t.noCommitteeVotesYet}
+                              </p>
+                            ) : (
+                              <div className="mt-3 divide-y divide-slate-200/70 border-t border-slate-200/80 pt-2 dark:divide-slate-800 dark:border-slate-800">
+                                {round.votes.map((v) => {
+                                  const isApproved = v.decision === 'approved';
+                                  const displayName =
+                                    lang === 'ta' && v.memberNameTa
+                                      ? v.memberNameTa
+                                      : v.memberNameEn;
+                                  return (
+                                    <div
+                                      key={v.id}
+                                      data-testid={`whatsapp-vote-${v.id}`}
+                                      onClick={() => setPollDetailsItem(item)}
+                                      className="flex cursor-pointer items-start gap-2.5 rounded-md px-1 py-2 text-xs transition hover:bg-white/80 dark:hover:bg-slate-900/60"
+                                    >
+                                      {v.memberAvatarUrl ? (
+                                        <img
+                                          src={v.memberAvatarUrl}
+                                          alt={displayName}
+                                          referrerPolicy="no-referrer"
+                                          className="mt-0.5 h-6 w-6 shrink-0 rounded-full object-cover"
+                                        />
+                                      ) : (
+                                        <span
+                                          aria-hidden="true"
+                                          className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[9px] font-bold text-white ${
+                                            isApproved ? 'bg-emerald-800' : 'bg-rose-700'
+                                          }`}
+                                        >
+                                          {getVoterInitials(displayName)}
+                                        </span>
+                                      )}
+                                      <div className="min-w-0 flex-1">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <span className="font-semibold text-slate-900 dark:text-white">
+                                              {displayName}
+                                            </span>
+                                            <span
+                                              className={`inline-flex items-center gap-0.5 font-semibold ${
+                                                isApproved
+                                                  ? 'text-[#008069] dark:text-emerald-400'
+                                                  : 'text-rose-700 dark:text-rose-400'
+                                              }`}
+                                            >
+                                              {isApproved ? (
+                                                <CheckCheck className="h-3.5 w-3.5" />
+                                              ) : (
+                                                <XCircle className="h-3.5 w-3.5" />
+                                              )}
+                                              <span>
+                                                {isApproved
+                                                  ? t.approvedVotesLabel
+                                                  : t.rejectedVotesLabel}
+                                              </span>
+                                            </span>
+                                          </div>
+                                          <span className="font-mono text-[10px] tabular-nums text-slate-400">
+                                            {new Date(v.decidedAt).toLocaleString()}
+                                          </span>
+                                        </div>
+                                        {v.comments && (
+                                          <p className="mt-0.5 whitespace-pre-wrap text-xs text-slate-700 dark:text-slate-300">
+                                            {v.comments}
+                                          </p>
+                                        )}
+                                        {v.voiceAttachmentId && (
+                                          <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-emerald-800 dark:text-emerald-400">
+                                            <Mic className="h-3 w-3" />
+                                            <span>{v.voiceFileName || t.voiceNoteAttached}</span>
+                                          </div>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
                           </div>
+
+                          <button
+                            type="button"
+                            data-testid={`view-votes-btn-${item.requestNumber}`}
+                            onClick={() => setPollDetailsItem(item)}
+                            className="w-full border-t border-slate-200 bg-white/70 py-2.5 text-center text-xs font-semibold text-[#008069] transition hover:bg-white dark:border-slate-800 dark:bg-slate-900/70 dark:text-emerald-400 dark:hover:bg-slate-900"
+                          >
+                            {t.viewVotesLabel}
+                          </button>
                         </div>
                       );
                     })()}
@@ -2130,10 +2121,12 @@ export const AssistanceView: React.FC<{
             className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
           >
             <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-              Confirm Committee Vote: {voteTarget.decision === 'approved' ? t.approve : t.reject}
+              {voteTarget.isUpdate ? t.updateVoteModalPrefix : 'Confirm Committee Vote'}:{' '}
+              {voteTarget.decision === 'approved' ? t.approve : t.reject}
             </h3>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              {voteTarget.item.requestNumber} · {voteTarget.item.beneficiaryNameEn} (
+              {voteTarget.item.requestNumber} ·{' '}
+              {voteTarget.item.beneficiaryNameEn || voteTarget.item.beneficiaryNameTa} (
               {formatMoney(voteTarget.item.requestedAmount, voteTarget.item.currencyCode)})
             </p>
 
@@ -2191,6 +2184,26 @@ export const AssistanceView: React.FC<{
               />
             ) : (
               <div className="mt-4 space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60">
+                {existingVoteVoice && !voteVoice && (
+                  <div className="space-y-1.5 rounded-lg border border-emerald-200 bg-white p-2.5 dark:border-emerald-900/50 dark:bg-slate-900">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-emerald-800 dark:text-emerald-400">
+                      <span>{t.keepExistingVoiceLabel}</span>
+                      <button
+                        type="button"
+                        onClick={() => setExistingVoteVoice(null)}
+                        className="text-red-700 hover:underline dark:text-red-400"
+                      >
+                        {t.removeCurrentVoice}
+                      </button>
+                    </div>
+                    <VoiceNotePlayer
+                      attachmentId={existingVoteVoice.id}
+                      fileName={existingVoteVoice.fileName}
+                      label={t.voiceNoteAttached}
+                    />
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   {!recording ? (
                     <button
@@ -2199,7 +2212,7 @@ export const AssistanceView: React.FC<{
                       className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-emerald-800 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-emerald-900"
                     >
                       <Mic className="h-3.5 w-3.5" />
-                      <span>{voteVoice ? t.rerecordVoice : t.startRecording}</span>
+                      <span>{voteVoice || existingVoteVoice ? t.rerecordVoice : t.startRecording}</span>
                     </button>
                   ) : (
                     <button
@@ -2265,6 +2278,7 @@ export const AssistanceView: React.FC<{
                 type="button"
                 onClick={() => {
                   clearVoiceRecording();
+                  setExistingVoteVoice(null);
                   setVoteTarget(null);
                 }}
                 className="min-h-[40px] rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
@@ -2280,7 +2294,7 @@ export const AssistanceView: React.FC<{
                     : 'bg-red-700 hover:bg-red-800'
                 }`}
               >
-                {voteBusy ? t.loading : 'Submit Vote'}
+                {voteBusy ? t.loading : voteTarget.isUpdate ? 'Update Vote' : 'Submit Vote'}
               </button>
             </div>
           </form>
@@ -2459,26 +2473,15 @@ export const AssistanceView: React.FC<{
               </p>
             )}
             <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-              <div>
+              <div className="sm:col-span-2">
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  {t.beneficiaryNameEn} *
+                  {t.beneficiaryName} *
                 </label>
                 <input
                   type="text"
                   required
-                  value={editBenEn}
-                  onChange={(e) => setEditBenEn(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  {t.beneficiaryNameTa}
-                </label>
-                <input
-                  type="text"
-                  value={editBenTa}
-                  onChange={(e) => setEditBenTa(e.target.value)}
+                  value={editBen}
+                  onChange={(e) => setEditBen(e.target.value)}
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
@@ -2689,145 +2692,156 @@ export const AssistanceView: React.FC<{
       />
 
       {/* WhatsApp-Style Poll Details Modal ("View votes") */}
-      {pollDetailsItem && pollDetailsItem.round && (
-        <div
-          data-testid="whatsapp-poll-details-modal"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t.pollDetailsTitle}
-          onClick={() => setPollDetailsItem(null)}
-        >
+      {(() => {
+        const activePollItem = pollDetailsItem
+          ? requests.find((r) => r.id === pollDetailsItem.id) || pollDetailsItem
+          : null;
+        if (!activePollItem || !activePollItem.round) return null;
+        return (
           <div
-            className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
-            onClick={(e) => e.stopPropagation()}
+            data-testid="whatsapp-poll-details-modal"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t.pollDetailsTitle}
+            onClick={() => setPollDetailsItem(null)}
           >
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-              <div>
-                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                  {t.pollDetailsTitle}
-                </h3>
-                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  {pollDetailsItem.requestNumber} ·{' '}
-                  {lang === 'ta' && pollDetailsItem.beneficiaryNameTa
-                    ? pollDetailsItem.beneficiaryNameTa
-                    : pollDetailsItem.beneficiaryNameEn}
-                </p>
+            <div
+              className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                    {t.pollDetailsTitle}
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    {activePollItem.requestNumber} ·{' '}
+                    {activePollItem.beneficiaryNameEn || activePollItem.beneficiaryNameTa}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPollDetailsItem(null)}
+                  aria-label={t.close}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setPollDetailsItem(null)}
-                aria-label={t.close}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
 
-            <div className="flex-1 space-y-5 overflow-y-auto p-5 text-xs">
-              {(['approved', 'rejected'] as const).map((bucket) => {
-                const isApprovedBucket = bucket === 'approved';
-                const bucketVotes = pollDetailsItem.round!.votes.filter(
-                  (v) => v.decision === bucket
-                );
-                return (
-                  <div
-                    key={bucket}
-                    className="rounded-xl border border-slate-200 dark:border-slate-800"
-                  >
-                    <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/80 px-4 py-2.5 dark:border-slate-800 dark:bg-slate-950/60">
-                      <span
-                        className={`inline-flex items-center gap-1.5 font-semibold ${
-                          isApprovedBucket
-                            ? 'text-[#008069] dark:text-emerald-400'
-                            : 'text-rose-700 dark:text-rose-400'
-                        }`}
-                      >
-                        {isApprovedBucket ? (
-                          <CheckCheck className="h-4 w-4" />
-                        ) : (
-                          <XCircle className="h-4 w-4" />
-                        )}
-                        <span>
-                          {isApprovedBucket ? t.approvedVotesLabel : t.rejectedVotesLabel}
+              <div className="flex-1 space-y-5 overflow-y-auto p-5 text-xs">
+                {(['approved', 'rejected'] as const).map((bucket) => {
+                  const isApprovedBucket = bucket === 'approved';
+                  const bucketVotes = activePollItem.round!.votes.filter(
+                    (v) => v.decision === bucket
+                  );
+                  return (
+                    <div
+                      key={bucket}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800"
+                    >
+                      <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/80 px-4 py-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                        <span
+                          className={`inline-flex items-center gap-1.5 font-semibold ${
+                            isApprovedBucket
+                              ? 'text-[#008069] dark:text-emerald-400'
+                              : 'text-rose-700 dark:text-rose-400'
+                          }`}
+                        >
+                          {isApprovedBucket ? (
+                            <CheckCheck className="h-4 w-4" />
+                          ) : (
+                            <XCircle className="h-4 w-4" />
+                          )}
+                          <span>
+                            {isApprovedBucket ? t.approvedVotesLabel : t.rejectedVotesLabel}
+                          </span>
                         </span>
-                      </span>
-                      <span className="font-mono font-semibold tabular-nums text-slate-700 dark:text-slate-200">
-                        {bucketVotes.length}
-                      </span>
-                    </div>
-
-                    {bucketVotes.length === 0 ? (
-                      <p className="px-4 py-3 text-slate-500 dark:text-slate-400">
-                        {t.noCommitteeVotesYet}
-                      </p>
-                    ) : (
-                      <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {bucketVotes.map((v) => {
-                          const voterName =
-                            lang === 'ta' && v.memberNameTa ? v.memberNameTa : v.memberNameEn;
-                          return (
-                            <div key={v.id} className="flex items-start gap-3 px-4 py-3">
-                              {v.memberAvatarUrl ? (
-                                <img
-                                  src={v.memberAvatarUrl}
-                                  alt={voterName}
-                                  referrerPolicy="no-referrer"
-                                  className="h-8 w-8 shrink-0 rounded-full object-cover"
-                                />
-                              ) : (
-                                <span
-                                  aria-hidden="true"
-                                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white ${
-                                    isApprovedBucket ? 'bg-emerald-800' : 'bg-rose-700'
-                                  }`}
-                                >
-                                  {getVoterInitials(voterName)}
-                                </span>
-                              )}
-                              <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <span className="font-semibold text-slate-900 dark:text-white">
-                                    {voterName}
-                                  </span>
-                                  <span className="font-mono text-[10px] tabular-nums text-slate-400">
-                                    {new Date(v.decidedAt).toLocaleString()}
-                                  </span>
-                                </div>
-                                {v.comments && (
-                                  <p className="mt-1 whitespace-pre-wrap text-slate-700 dark:text-slate-300">
-                                    {v.comments}
-                                  </p>
-                                )}
-                                {v.voiceAttachmentId && (
-                                  <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-emerald-800 dark:text-emerald-400">
-                                    <Mic className="h-3 w-3" />
-                                    <span>{v.voiceFileName || t.voiceNoteAttached}</span>
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
+                        <span className="font-mono font-semibold tabular-nums text-slate-700 dark:text-slate-200">
+                          {bucketVotes.length}
+                        </span>
                       </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
 
-            <div className="flex justify-end border-t border-slate-200 px-5 py-3 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => setPollDetailsItem(null)}
-                className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 dark:bg-emerald-800 dark:hover:bg-emerald-700"
-              >
-                {t.close}
-              </button>
+                      {bucketVotes.length === 0 ? (
+                        <p className="px-4 py-3 text-slate-500 dark:text-slate-400">
+                          {t.noCommitteeVotesYet}
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {bucketVotes.map((v) => {
+                            const voterName =
+                              lang === 'ta' && v.memberNameTa ? v.memberNameTa : v.memberNameEn;
+                            return (
+                              <div key={v.id} className="flex items-start gap-3 px-4 py-3">
+                                {v.memberAvatarUrl ? (
+                                  <img
+                                    src={v.memberAvatarUrl}
+                                    alt={voterName}
+                                    referrerPolicy="no-referrer"
+                                    className="h-8 w-8 shrink-0 rounded-full object-cover"
+                                  />
+                                ) : (
+                                  <span
+                                    aria-hidden="true"
+                                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white ${
+                                      isApprovedBucket ? 'bg-emerald-800' : 'bg-rose-700'
+                                    }`}
+                                  >
+                                    {getVoterInitials(voterName)}
+                                  </span>
+                                )}
+                                <div className="min-w-0 flex-1 space-y-1.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="font-semibold text-slate-900 dark:text-white">
+                                      {voterName}
+                                    </span>
+                                    <span className="font-mono text-[10px] tabular-nums text-slate-400">
+                                      {new Date(v.decidedAt).toLocaleString()}
+                                    </span>
+                                  </div>
+                                  {v.comments && (
+                                    <p className="whitespace-pre-wrap text-slate-700 dark:text-slate-300">
+                                      {v.comments}
+                                    </p>
+                                  )}
+                                  {v.voiceAttachmentId && (
+                                    <div className="space-y-1.5 pt-0.5">
+                                      <div className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-800 dark:text-emerald-400">
+                                        <Mic className="h-3 w-3" />
+                                        <span>{v.voiceFileName || t.voiceNoteAttached}</span>
+                                      </div>
+                                      <VoiceNotePlayer
+                                        attachmentId={v.voiceAttachmentId}
+                                        fileName={v.voiceFileName}
+                                        label={t.voiceNoteAttached}
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex justify-end border-t border-slate-200 px-5 py-3 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setPollDetailsItem(null)}
+                  className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 dark:bg-emerald-800 dark:hover:bg-emerald-700"
+                >
+                  {t.close}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

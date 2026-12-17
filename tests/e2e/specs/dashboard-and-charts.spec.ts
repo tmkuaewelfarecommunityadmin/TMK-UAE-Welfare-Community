@@ -27,21 +27,25 @@ test.describe('Dashboard KPIs & Support Requests Doughnut Chart Spec', () => {
     await dashboard.waitForLoaded();
     await dashboard.assertSupportRequestsDoughnutRendered();
     await dashboard.assertFundDetailsAndTrendsRendered();
+    await dashboard.assertFundsChartRendered();
     await gov.assertNoHorizontalOverflow('dashboard-all-time');
 
     // Switch through Yearly and Monthly period filters
     await dashboard.selectPeriod('Yearly');
     await expect(page.getByLabel('Select year')).toBeVisible();
     await dashboard.assertSupportRequestsDoughnutRendered();
+    await dashboard.assertFundsChartRendered();
     await gov.assertNoHorizontalOverflow('dashboard-yearly');
 
     await dashboard.selectPeriod('Monthly');
     await expect(page.getByLabel('Select month')).toBeVisible();
     await dashboard.assertSupportRequestsDoughnutRendered();
+    await dashboard.assertFundsChartRendered();
     await gov.assertNoHorizontalOverflow('dashboard-monthly');
 
     await dashboard.selectPeriod('All Time');
     await dashboard.assertSupportRequestsDoughnutRendered();
+    await dashboard.assertFundsChartRendered();
     await auth.signOut();
 
     expect(errors).toEqual([]);

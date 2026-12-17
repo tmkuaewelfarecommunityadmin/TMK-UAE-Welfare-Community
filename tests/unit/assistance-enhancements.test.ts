@@ -101,4 +101,34 @@ describe('Assistance Governance, Search, WhatsApp Votes, Payout Proof & Public T
     expect(assistanceViewSrc).toContain('delete-voice-btn-');
     expect(assistanceViewSrc).toContain('/api/attachments/${attachmentId}/voice');
   });
+
+  it('keeps poll wrapper simple, plays vote recordings in Poll Details modal, allows vote updates, unifies beneficiary name, and adds Dashboard FundsChart', () => {
+    const routesSrc = readRepoFile('src/server/routes.ts');
+    const assistanceViewSrc = readRepoFile('src/features/assistance/AssistanceView.tsx');
+    const authPortalSrc = readRepoFile('src/features/auth/AuthPortal.tsx');
+    const dashboardViewSrc = readRepoFile('src/features/dashboard/DashboardView.tsx');
+    const fundsChartSrc = readRepoFile('src/features/dashboard/FundsChart.tsx');
+    const translationsSrc = readRepoFile('src/shared/i18n/translations.ts');
+
+    // 1. Simplified poll wrapper without redundant request/amount header, plus VoiceNotePlayer in modal
+    expect(assistanceViewSrc).not.toContain('{t.pollSelectOneHint}');
+    expect(assistanceViewSrc).toContain('whatsapp-poll-details-modal');
+    expect(assistanceViewSrc).toContain('attachmentId={v.voiceAttachmentId}');
+
+    // 2. Committee members can update cast votes while pending_approval
+    expect(routesSrc).toContain("action: existingVote ? 'assistance_vote_updated'");
+    expect(routesSrc).toContain('keepExistingVoice');
+    expect(assistanceViewSrc).toContain('openVoteModal');
+    expect(assistanceViewSrc).toContain('existingVoteVoice');
+
+    // 3. Single mandatory beneficiary name field (no EN/TA split)
+    expect(translationsSrc).toContain("beneficiaryName: 'Beneficiary Name'");
+    expect(translationsSrc).not.toContain('beneficiaryNameTa:');
+    expect(authPortalSrc).not.toContain('t.beneficiaryNameTa');
+    expect(assistanceViewSrc).not.toContain('t.beneficiaryNameTa');
+
+    // 4. Funds chart integrated on Dashboard
+    expect(fundsChartSrc).toContain('data-testid="funds-overview-chart"');
+    expect(dashboardViewSrc).toContain('<FundsChart');
+  });
 });

@@ -36,4 +36,13 @@ export class DashboardDriver {
       this.page.getByText(/Contribution Trends/)
     ).toBeVisible();
   }
+
+  async assertFundsChartRendered(): Promise<void> {
+    const fundsSection = this.page.getByTestId('funds-overview-chart');
+    await expect(fundsSection).toBeVisible();
+    await expect(fundsSection.getByText(/Funds Overview/)).toBeVisible();
+    await expect(fundsSection.getByText('INR Funds')).toBeVisible();
+    await expect(fundsSection.getByText('AED Funds')).toBeVisible();
+    await expect(fundsSection.locator('svg.recharts-surface').first()).toBeVisible();
+  }
 }

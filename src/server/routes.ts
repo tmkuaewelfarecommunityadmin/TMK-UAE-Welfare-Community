@@ -1649,8 +1649,8 @@ export function createApiRouter(): express.Router {
       const body = req.body || {};
       const publicRequesterName = String(body.publicRequesterName || '').trim();
       const publicRequesterPhone = String(body.publicRequesterPhone || '').trim();
-      const beneficiaryNameEn = String(body.beneficiaryNameEn || '').trim();
-      const beneficiaryNameTa = String(body.beneficiaryNameTa || '').trim() || null;
+      const beneficiaryNameEn = String(body.beneficiaryName ?? body.beneficiaryNameEn ?? '').trim();
+      const beneficiaryNameTa: string | null = null;
       const familyNameEn = String(body.familyNameEn || '').trim() || null;
       const familyNameTa = String(body.familyNameTa || '').trim() || null;
       const streetEn = String(body.streetEn || '').trim() || null;
@@ -5117,7 +5117,7 @@ export function createApiRouter(): express.Router {
       const isAdminOrCommittee = auth.roles.some(
         (r) => r === 'super_admin' || r === 'admin' || r === 'committee_member'
       );
-      const beneficiaryNameEn = String(body.beneficiaryNameEn || '').trim();
+      const beneficiaryNameEn = String(body.beneficiaryName ?? body.beneficiaryNameEn ?? '').trim();
       const rawReasonId = typeof body.reasonId === 'string' ? body.reasonId.trim() : '';
       const rawReasonText = String(body.reason || '').trim();
       const requestType =
@@ -5193,9 +5193,9 @@ export function createApiRouter(): express.Router {
           .values({
             requestNumber,
             requestedByUserId: auth.userAccountId,
-            beneficiaryNameEn,
-            beneficiaryNameTa: String(body.beneficiaryNameTa || '').trim() || null,
-            familyNameEn: String(body.familyNameEn || '').trim() || null,
+              beneficiaryNameEn,
+              beneficiaryNameTa: null,
+              familyNameEn: String(body.familyNameEn || '').trim() || null,
             familyNameTa: String(body.familyNameTa || '').trim() || null,
             streetEn: String(body.streetEn || '').trim() || null,
             streetTa: String(body.streetTa || '').trim() || null,
@@ -5340,11 +5340,13 @@ export function createApiRouter(): express.Router {
           }
 
           const nextBeneficiaryEn =
-            body.beneficiaryNameEn !== undefined
-              ? String(body.beneficiaryNameEn).trim()
-              : String(existing.beneficiary_name_en);
+            body.beneficiaryName !== undefined
+              ? String(body.beneficiaryName).trim()
+              : body.beneficiaryNameEn !== undefined
+                ? String(body.beneficiaryNameEn).trim()
+                : String(existing.beneficiary_name_en);
           if (!nextBeneficiaryEn) {
-            throw Object.assign(new Error('Beneficiary name (English) is required.'), {
+            throw Object.assign(new Error('Beneficiary name is required.'), {
               statusCode: 400,
             });
           }
@@ -5421,8 +5423,8 @@ export function createApiRouter(): express.Router {
             .set({
               beneficiaryNameEn: nextBeneficiaryEn,
               beneficiaryNameTa:
-                body.beneficiaryNameTa !== undefined
-                  ? String(body.beneficiaryNameTa || '').trim() || null
+                body.beneficiaryName !== undefined || body.beneficiaryNameEn !== undefined
+                  ? null
                   : existing.beneficiary_name_ta,
               familyNameEn:
                 body.familyNameEn !== undefined
@@ -5565,6 +5567,7 @@ export function createApiRouter(): express.Router {
         }
         const decision = req.body?.decision === 'rejected' ? 'rejected' : 'approved';
         const comments = String(req.body?.comments || '').trim().slice(0, 1000) || null;
+        const keepExistingVoice = Boolean(req.body?.keepExistingVoice);
         let voiceAttachment: ReturnType<typeof validateVoiceAttachmentPayload> = null;
         if (req.body?.voiceAttachment) {
           try {
@@ -5572,11 +5575,6 @@ export function createApiRouter(): express.Router {
           } catch (voiceErr: any) {
             return res.status(400).json({ error: voiceErr?.message || 'Invalid voice recording.' });
           }
-        }
-        if (decision === 'rejected' && !comments && !voiceAttachment) {
-          return res.status(400).json({
-            error: 'Please provide a comment or voice recording explaining your rejection.',
-          });
         }
 
         const outcome = await db.transaction(async (tx) => {
@@ -5639,8 +5637,21 @@ export function createApiRouter(): express.Router {
             );
           }
 
-          const approvalId = crypto.randomUUID();
+          const [existingVote] = await tx
+            .select()
+            .from(assistanceApprovals)
+            .where(
+              and(
+                eq(assistanceApprovals.approvalRoundId, round.id),
+                eq(assistanceApprovals.committeeMemberId, auth.memberId!)
+              )
+            )
+            .limit(1);
+
+          const approvalId = existingVote ? existingVote.id : crypto.randomUUID();
           let voiceAttachmentId: string | null = null;
+          let replacedVoiceAttachmentId: string | null = null;
+
           if (voiceAttachment) {
             const insertedVoice = await insertAttachmentRecord(tx, {
               entityType: 'assistance_approval',
@@ -5649,9 +5660,45 @@ export function createApiRouter(): express.Router {
               uploadedByUserId: auth.userAccountId,
             });
             voiceAttachmentId = insertedVoice.id;
+            if (existingVote?.voiceAttachmentId) {
+              replacedVoiceAttachmentId = existingVote.voiceAttachmentId;
+            }
+          } else if (existingVote && keepExistingVoice && existingVote.voiceAttachmentId) {
+            voiceAttachmentId = existingVote.voiceAttachmentId;
+          } else if (existingVote?.voiceAttachmentId) {
+            replacedVoiceAttachmentId = existingVote.voiceAttachmentId;
           }
 
-          try {
+          if (decision === 'rejected' && !comments && !voiceAttachmentId) {
+            throw Object.assign(
+              new Error('Please provide a comment or voice recording explaining your rejection.'),
+              { statusCode: 400 }
+            );
+          }
+
+          if (existingVote) {
+            await tx
+              .update(assistanceApprovals)
+              .set({
+                decision,
+                comments,
+                voiceAttachmentId,
+                decidedAt: new Date(),
+              })
+              .where(eq(assistanceApprovals.id, existingVote.id));
+
+            if (replacedVoiceAttachmentId) {
+              const deletedOldVoice = await tx
+                .delete(attachments)
+                .where(eq(attachments.id, replacedVoiceAttachmentId))
+                .returning({ storageObjectKey: attachments.storageObjectKey });
+              for (const row of deletedOldVoice) {
+                if (row.storageObjectKey) {
+                  void deleteObjectFromGcs(row.storageObjectKey);
+                }
+              }
+            }
+          } else {
             await tx.insert(assistanceApprovals).values({
               id: approvalId,
               approvalRoundId: round.id,
@@ -5660,13 +5707,6 @@ export function createApiRouter(): express.Router {
               comments,
               voiceAttachmentId,
             });
-          } catch (err: any) {
-            if (String(err?.code) === '23505') {
-              throw Object.assign(new Error('You have already voted on this request.'), {
-                statusCode: 409,
-              });
-            }
-            throw err;
           }
 
           const allVotes = await tx
@@ -5735,7 +5775,14 @@ export function createApiRouter(): express.Router {
             actorRoleCodes: auth.roles,
             entityType: 'assistance_request',
             entityId: requestId,
-            action: `assistance_vote_${decision}`,
+            action: existingVote ? 'assistance_vote_updated' : `assistance_vote_${decision}`,
+            oldValues: existingVote
+              ? {
+                  decision: existingVote.decision,
+                  comments: existingVote.comments,
+                  hasVoiceRecording: Boolean(existingVote.voiceAttachmentId),
+                }
+              : undefined,
             newValues: {
               decision,
               approvedCount,
@@ -5753,6 +5800,7 @@ export function createApiRouter(): express.Router {
             rejectedCount,
             requiredApprovals: round.requiredApprovals,
             voiceAttachmentId,
+            updated: Boolean(existingVote),
             committeePush,
             treasurerPush,
           };
@@ -5785,6 +5833,7 @@ export function createApiRouter(): express.Router {
           rejectedCount: outcome.rejectedCount,
           requiredApprovals: outcome.requiredApprovals,
           voiceAttachmentId: outcome.voiceAttachmentId,
+          updated: outcome.updated,
         });
       } catch (error: any) {
         return res.status(error.statusCode || 500).json({ error: error.message || 'Vote failed.' });
