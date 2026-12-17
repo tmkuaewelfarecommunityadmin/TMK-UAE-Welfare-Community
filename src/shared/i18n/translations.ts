@@ -301,6 +301,7 @@ export const translations = {
     fundIndiaCashLabel: 'India Cash',
     fundUaeCollectionLabel: 'UAE Collection',
     noFundsData: 'No fund activity recorded yet.',
+    viewAttachment: 'View Attachment',
     appVersionLabel: 'App Version',
   },
   ta: {
@@ -603,6 +604,7 @@ export const translations = {
     fundIndiaCashLabel: 'இந்தியா ரொக்கம்',
     fundUaeCollectionLabel: 'UAE வசூல்',
     noFundsData: 'நிதிப் பதிவுகள் இன்னும் இல்லை.',
+    viewAttachment: 'இணைப்பைப் பார்',
     appVersionLabel: 'செயலி பதிப்பு',
   },
 } as const;

@@ -8,11 +8,12 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
-  Eye,
+  FileText,
   Filter,
   ListChecks,
   MessageSquareText,
   Mic,
+  Paperclip,
   Pencil,
   Plus,
   Power,
@@ -1455,6 +1456,17 @@ export const AssistanceView: React.FC<{
                       <span className="font-mono font-semibold text-slate-900 dark:text-white">
                         {item.requestNumber}
                       </span>
+                      {canEditRequests && isSso && item.status !== 'cancelled' && (
+                        <button
+                          type="button"
+                          onClick={() => openEditAssistanceModal(item)}
+                          title={t.editAssistanceRequest}
+                          aria-label={t.editAssistanceRequest}
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </button>
+                      )}
                       <span aria-hidden="true">·</span>
                       <span className="capitalize">
                         {item.requestType === 'emergency'
@@ -1495,6 +1507,46 @@ export const AssistanceView: React.FC<{
                         item.reason
                       )}
                     </p>
+
+                    {/* Supporting Attachments & Payout Proof in Top Section */}
+                    {(supportingAttachments.length > 0 || payoutProofAttachments.length > 0) && (
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        {supportingAttachments.map((att) => (
+                          <button
+                            key={att.id}
+                            type="button"
+                            data-testid={`attachment-btn-${att.id}`}
+                            onClick={() => setPreviewAtt({ id: att.id, fileName: att.fileName })}
+                            title={att.fileName}
+                            className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                          >
+                            <Paperclip className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                            <span className="max-w-[200px] truncate">{att.fileName || t.viewAttachment}</span>
+                          </button>
+                        ))}
+
+                        {payoutProofAttachments.map((att) => (
+                          <button
+                            key={att.id}
+                            type="button"
+                            data-testid={`payout-proof-btn-${att.id}`}
+                            onClick={() => setPreviewAtt({ id: att.id, fileName: att.fileName })}
+                            title={`${t.payoutProofLabel}: ${att.fileName}`}
+                            className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-xs font-medium text-emerald-900 transition hover:bg-emerald-100/70 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+                          >
+                            <FileText className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                            <span>{t.payoutProofLabel}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {item.status === 'paid' && item.payoutReference && (
+                      <div className="mt-2 font-mono text-xs text-emerald-800 dark:text-emerald-400">
+                        {formatMoney(item.payoutAmount, item.payoutCurrencyCode || 'INR')} ·{' '}
+                        {item.payoutReference}
+                      </div>
+                    )}
                   </div>
 
                   <div className="text-right">
@@ -1507,130 +1559,30 @@ export const AssistanceView: React.FC<{
                   </div>
                 </div>
 
-                {/* Approval Round Progress + Actions */}
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5 text-xs dark:border-slate-800">
-                  <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-slate-400">
-                    {item.round ? (
-                      <span className="font-mono tabular-nums">
-                        {item.round.approvalsCount}/{item.round.requiredApprovals} required ·{' '}
-                        {item.round.eligibleCommitteeCount} voters
-                      </span>
-                    ) : (
-                      <span>Awaiting committee assignment</span>
-                    )}
-
-                    {supportingAttachments.map((att) => (
-                      <button
-                        key={att.id}
-                        type="button"
-                        onClick={() => setPreviewAtt({ id: att.id, fileName: att.fileName })}
-                        title={att.fileName}
-                        aria-label={att.fileName}
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                      </button>
-                    ))}
-
-                    {payoutProofAttachments.map((att) => (
-                      <button
-                        key={att.id}
-                        type="button"
-                        data-testid={`payout-proof-btn-${att.id}`}
-                        onClick={() => setPreviewAtt({ id: att.id, fileName: att.fileName })}
-                        title={`${t.payoutProofLabel}: ${att.fileName}`}
-                        className="inline-flex min-h-[32px] items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-[11px] font-medium text-emerald-900 hover:bg-emerald-100/70 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
-                      >
-                        <Eye className="h-3.5 w-3.5 shrink-0" />
-                        <span>{t.payoutProofLabel}</span>
-                      </button>
-                    ))}
-
-                    {item.status === 'paid' && item.payoutReference && (
-                      <span className="font-mono text-emerald-800 dark:text-emerald-400">
-                        {formatMoney(item.payoutAmount, item.payoutCurrencyCode || 'INR')} ·{' '}
-                        {item.payoutReference}
-                      </span>
-                    )}
+                {/* Treasurer: Execute Payout Action */}
+                {item.status === 'approved' && canExecutePayout && (
+                  <div className="mt-3.5 flex items-center justify-end border-t border-slate-100 pt-3 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPayoutTarget(item);
+                        setPayoutAmount(item.requestedAmount);
+                        setPayoutCurrency(item.currencyCode);
+                        setPayoutAccountCode(item.currencyCode === 'AED' ? '1030' : '1010');
+                        setPayoutRef('');
+                        setPayoutOverrideReason('');
+                        setPayoutAttachment(null);
+                        setPayoutModalError(null);
+                      }}
+                      title={t.payout}
+                      aria-label={t.payout}
+                      className="inline-flex min-h-[34px] items-center gap-2 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800 dark:bg-emerald-700 dark:hover:bg-emerald-800"
+                    >
+                      <Banknote className="h-4 w-4" />
+                      <span>{t.payout}</span>
+                    </button>
                   </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {isSso &&
-                      item.status === 'pending_approval' &&
-                      item.round?.isEligibleVoter && (() => {
-                        const myCurrentDecision =
-                          item.round.myVote?.decision ??
-                          item.round.votes.find(
-                            (v) =>
-                              (user.memberId && v.committeeMemberId === user.memberId) ||
-                              (user.fullNameEn && v.memberNameEn === user.fullNameEn)
-                          )?.decision;
-                        return (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => openVoteModal(item, 'approved')}
-                              title={t.approve}
-                              aria-label={t.approve}
-                              className={`inline-flex h-9 w-9 items-center justify-center rounded-lg transition ${
-                                myCurrentDecision === 'approved'
-                                  ? 'bg-emerald-800 text-white ring-2 ring-emerald-400/70 hover:bg-emerald-900'
-                                  : 'bg-emerald-800 text-white hover:bg-emerald-900'
-                              }`}
-                            >
-                              <Check className="h-4 w-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openVoteModal(item, 'rejected')}
-                              title={t.reject}
-                              aria-label={t.reject}
-                              className={`inline-flex h-9 w-9 items-center justify-center rounded-lg border transition ${
-                                myCurrentDecision === 'rejected'
-                                  ? 'border-red-600 bg-red-600 text-white hover:bg-red-700'
-                                  : 'border-red-200 text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40'
-                              }`}
-                            >
-                              <X className="h-4 w-4" />
-                            </button>
-                          </>
-                        );
-                      })()}
-
-                    {item.status === 'approved' && canExecutePayout && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPayoutTarget(item);
-                          setPayoutAmount(item.requestedAmount);
-                          setPayoutCurrency(item.currencyCode);
-                          setPayoutAccountCode(item.currencyCode === 'AED' ? '1030' : '1010');
-                          setPayoutRef('');
-                          setPayoutOverrideReason('');
-                          setPayoutAttachment(null);
-                          setPayoutModalError(null);
-                        }}
-                        title={t.payout}
-                        aria-label={t.payout}
-                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-emerald-700"
-                      >
-                        <Banknote className="h-4 w-4" />
-                      </button>
-                    )}
-
-                    {canEditRequests && isSso && item.status !== 'cancelled' && (
-                      <button
-                        type="button"
-                        onClick={() => openEditAssistanceModal(item)}
-                        title={t.editAssistanceRequest}
-                        aria-label={t.editAssistanceRequest}
-                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                      >
-                        <Pencil className="h-4 w-4" />
-                      </button>
-                    )}
-                  </div>
-                </div>
+                )}
 
                 {/* WhatsApp-Style Poll Votes & Lazy-Loaded Recordings */}
                 {(item.round || totalRecordingsCount > 0) && (
@@ -1639,9 +1591,21 @@ export const AssistanceView: React.FC<{
                     className="mt-4 border-t border-slate-100 pt-3.5 dark:border-slate-800"
                   >
                     <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                        {t.committeeReviewsTitle}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                          {t.committeeReviewsTitle}
+                        </span>
+                        {item.round ? (
+                          <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                            · {item.round.approvalsCount}/{item.round.requiredApprovals} required ·{' '}
+                            {item.round.eligibleCommitteeCount} voters
+                          </span>
+                        ) : (
+                          <span className="text-xs text-slate-400">
+                            · Awaiting committee assignment
+                          </span>
+                        )}
+                      </div>
                       {totalRecordingsCount > 0 && (
                         <button
                           type="button"
