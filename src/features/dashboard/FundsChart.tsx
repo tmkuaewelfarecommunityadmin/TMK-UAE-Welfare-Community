@@ -261,110 +261,114 @@ export const FundsChart: React.FC<{
         {(viewMode === 'both' || viewMode === 'INR') && (
           <div className="space-y-3">
             <div className="flex items-center justify-between border-b border-slate-100 pb-2 dark:border-slate-800">
-              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                INR Funds
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  INR Funds
+                </span>
+                {!hasInrValues && (
+                  <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                    ({t.noFundsData})
+                  </span>
+                )}
+              </div>
               <span className="font-mono text-xs font-semibold tabular-nums text-emerald-800 dark:text-emerald-400">
                 {t.fundInHandLabel}: {formatMoney(inHandInr, 'INR')}
               </span>
             </div>
 
-            {!hasInrValues ? (
-              <div className="flex h-60 items-center justify-center rounded-lg border border-dashed border-slate-200 px-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                {t.noFundsData}
-              </div>
-            ) : (
-              <div className="h-64 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={inrData} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
-                    <CartesianGrid
-                      strokeDasharray="3 3"
-                      vertical={false}
-                      stroke="#94a3b8"
-                      strokeOpacity={0.22}
-                    />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fontSize: 11, fill: '#64748b' }}
-                      axisLine={{ stroke: '#cbd5e1', strokeOpacity: 0.4 }}
-                      tickLine={false}
-                      interval={0}
-                    />
-                    <YAxis
-                      tickFormatter={(v: number) => `₹${formatCompactAxis(v)}`}
-                      tick={{ fontSize: 11, fill: '#059669' }}
-                      axisLine={false}
-                      tickLine={false}
-                      width={58}
-                    />
-                    <Tooltip
-                      cursor={{ fill: '#94a3b8', fillOpacity: 0.1 }}
-                      content={<FundsTooltip />}
-                    />
-                    <Bar dataKey="amount" radius={[4, 4, 0, 0]} maxBarSize={38}>
-                      {inrData.map((entry) => (
-                        <Cell key={entry.key} fill={entry.color} />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            )}
+            <div className="h-64 w-full min-h-[256px]">
+              <ResponsiveContainer width="100%" height="100%" minHeight={240}>
+                <BarChart data={inrData} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
+                  <CartesianGrid
+                    strokeDasharray="3 3"
+                    vertical={false}
+                    stroke="#94a3b8"
+                    strokeOpacity={0.22}
+                  />
+                  <XAxis
+                    dataKey="label"
+                    tick={{ fontSize: 11, fill: '#64748b' }}
+                    axisLine={{ stroke: '#cbd5e1', strokeOpacity: 0.4 }}
+                    tickLine={false}
+                    interval={0}
+                  />
+                  <YAxis
+                    domain={[0, 'auto']}
+                    tickFormatter={(v: number) => `₹${formatCompactAxis(v)}`}
+                    tick={{ fontSize: 11, fill: '#059669' }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={58}
+                  />
+                  <Tooltip
+                    cursor={{ fill: '#94a3b8', fillOpacity: 0.1 }}
+                    content={<FundsTooltip />}
+                  />
+                  <Bar dataKey="amount" radius={[4, 4, 0, 0]} maxBarSize={38}>
+                    {inrData.map((entry) => (
+                      <Cell key={entry.key} fill={entry.color} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
           </div>
         )}
 
         {(viewMode === 'both' || viewMode === 'AED') && (
           <div className="space-y-3">
             <div className="flex items-center justify-between border-b border-slate-100 pb-2 dark:border-slate-800">
-              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                AED Funds
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  AED Funds
+                </span>
+                {!hasAedValues && (
+                  <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                    ({t.noFundsData})
+                  </span>
+                )}
+              </div>
               <span className="font-mono text-xs font-semibold tabular-nums text-sky-800 dark:text-sky-400">
                 {t.fundInHandLabel}: {formatMoney(inHandAed, 'AED')}
               </span>
             </div>
 
-            {!hasAedValues ? (
-              <div className="flex h-60 items-center justify-center rounded-lg border border-dashed border-slate-200 px-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                {t.noFundsData}
-              </div>
-            ) : (
-              <div className="h-64 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={aedData} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
-                    <CartesianGrid
-                      strokeDasharray="3 3"
-                      vertical={false}
-                      stroke="#94a3b8"
-                      strokeOpacity={0.22}
-                    />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fontSize: 11, fill: '#64748b' }}
-                      axisLine={{ stroke: '#cbd5e1', strokeOpacity: 0.4 }}
-                      tickLine={false}
-                      interval={0}
-                    />
-                    <YAxis
-                      tickFormatter={(v: number) => `AED ${formatCompactAxis(v)}`}
-                      tick={{ fontSize: 11, fill: '#0284c7' }}
-                      axisLine={false}
-                      tickLine={false}
-                      width={62}
-                    />
-                    <Tooltip
-                      cursor={{ fill: '#94a3b8', fillOpacity: 0.1 }}
-                      content={<FundsTooltip />}
-                    />
-                    <Bar dataKey="amount" radius={[4, 4, 0, 0]} maxBarSize={42}>
-                      {aedData.map((entry) => (
-                        <Cell key={entry.key} fill={entry.color} />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            )}
+            <div className="h-64 w-full min-h-[256px]">
+              <ResponsiveContainer width="100%" height="100%" minHeight={240}>
+                <BarChart data={aedData} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
+                  <CartesianGrid
+                    strokeDasharray="3 3"
+                    vertical={false}
+                    stroke="#94a3b8"
+                    strokeOpacity={0.22}
+                  />
+                  <XAxis
+                    dataKey="label"
+                    tick={{ fontSize: 11, fill: '#64748b' }}
+                    axisLine={{ stroke: '#cbd5e1', strokeOpacity: 0.4 }}
+                    tickLine={false}
+                    interval={0}
+                  />
+                  <YAxis
+                    domain={[0, 'auto']}
+                    tickFormatter={(v: number) => `AED ${formatCompactAxis(v)}`}
+                    tick={{ fontSize: 11, fill: '#0284c7' }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={62}
+                  />
+                  <Tooltip
+                    cursor={{ fill: '#94a3b8', fillOpacity: 0.1 }}
+                    content={<FundsTooltip />}
+                  />
+                  <Bar dataKey="amount" radius={[4, 4, 0, 0]} maxBarSize={42}>
+                    {aedData.map((entry) => (
+                      <Cell key={entry.key} fill={entry.color} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
           </div>
         )}
       </div>

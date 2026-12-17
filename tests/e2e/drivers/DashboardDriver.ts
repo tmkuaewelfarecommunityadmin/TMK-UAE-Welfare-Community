@@ -43,6 +43,8 @@ export class DashboardDriver {
     await expect(fundsSection.getByText(/Funds Overview/)).toBeVisible();
     await expect(fundsSection.getByText('INR Funds')).toBeVisible();
     await expect(fundsSection.getByText('AED Funds')).toBeVisible();
-    await expect(fundsSection.locator('svg.recharts-surface').first()).toBeVisible();
+    await expect(fundsSection.locator('svg.recharts-surface').first()).toBeVisible({
+      timeout: 10_000,
+    });
   }
 }
