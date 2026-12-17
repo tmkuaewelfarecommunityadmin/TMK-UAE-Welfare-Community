@@ -302,6 +302,8 @@ export const translations = {
     fundUaeCollectionLabel: 'UAE Collection',
     noFundsData: 'No fund activity recorded yet.',
     viewAttachment: 'View Attachment',
+    lineChart: 'Line',
+    barChart: 'Bar',
     appVersionLabel: 'App Version',
   },
   ta: {
@@ -605,6 +607,8 @@ export const translations = {
     fundUaeCollectionLabel: 'UAE வசூல்',
     noFundsData: 'நிதிப் பதிவுகள் இன்னும் இல்லை.',
     viewAttachment: 'இணைப்பைப் பார்',
+    lineChart: 'கோட்டு வரைபடம்',
+    barChart: 'பட்டை வரைபடம்',
     appVersionLabel: 'செயலி பதிப்பு',
   },
 } as const;

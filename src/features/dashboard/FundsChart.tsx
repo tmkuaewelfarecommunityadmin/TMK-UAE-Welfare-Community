@@ -4,6 +4,8 @@ import {
   BarChart,
   CartesianGrid,
   Cell,
+  Line,
+  LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -87,6 +89,7 @@ export const FundsChart: React.FC<{
 }) => {
   const t = translations[lang];
   const [viewMode, setViewMode] = useState<FundsViewMode>('both');
+  const [chartType, setChartType] = useState<'line' | 'bar'>('line');
 
   const inrData = useMemo<FundDatum[]>(() => {
     const items: FundDatum[] = [];
@@ -224,34 +227,67 @@ export const FundsChart: React.FC<{
           </p>
         </div>
 
-        <div
-          className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-950"
-          role="group"
-          aria-label="Funds currency view"
-        >
-          {(
-            [
-              { id: 'both', label: 'INR & AED' },
-              { id: 'INR', label: t.inrOnly },
-              { id: 'AED', label: t.aedOnly },
-            ] as const
-          ).map((opt) => {
-            const active = viewMode === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setViewMode(opt.id)}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                  active
-                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                }`}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Chart Type: Line (default) vs Bar */}
+          <div
+            className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-950"
+            role="group"
+            aria-label="Funds chart style"
+          >
+            {(
+              [
+                { id: 'line', label: t.lineChart },
+                { id: 'bar', label: t.barChart },
+              ] as const
+            ).map((opt) => {
+              const active = chartType === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setChartType(opt.id)}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    active
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Currency view toggle */}
+          <div
+            className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-950"
+            role="group"
+            aria-label="Funds currency view"
+          >
+            {(
+              [
+                { id: 'both', label: 'INR & AED' },
+                { id: 'INR', label: t.inrOnly },
+                { id: 'AED', label: t.aedOnly },
+              ] as const
+            ).map((opt) => {
+              const active = viewMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setViewMode(opt.id)}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    active
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
@@ -278,38 +314,76 @@ export const FundsChart: React.FC<{
 
             <div className="h-64 w-full min-h-[256px]">
               <ResponsiveContainer width="100%" height="100%" minHeight={240}>
-                <BarChart data={inrData} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    vertical={false}
-                    stroke="#94a3b8"
-                    strokeOpacity={0.22}
-                  />
-                  <XAxis
-                    dataKey="label"
-                    tick={{ fontSize: 11, fill: '#64748b' }}
-                    axisLine={{ stroke: '#cbd5e1', strokeOpacity: 0.4 }}
-                    tickLine={false}
-                    interval={0}
-                  />
-                  <YAxis
-                    domain={[0, 'auto']}
-                    tickFormatter={(v: number) => `₹${formatCompactAxis(v)}`}
-                    tick={{ fontSize: 11, fill: '#059669' }}
-                    axisLine={false}
-                    tickLine={false}
-                    width={58}
-                  />
-                  <Tooltip
-                    cursor={{ fill: '#94a3b8', fillOpacity: 0.1 }}
-                    content={<FundsTooltip />}
-                  />
-                  <Bar dataKey="amount" radius={[4, 4, 0, 0]} maxBarSize={38}>
-                    {inrData.map((entry) => (
-                      <Cell key={entry.key} fill={entry.color} />
-                    ))}
-                  </Bar>
-                </BarChart>
+                {chartType === 'line' ? (
+                  <LineChart data={inrData} margin={{ top: 12, right: 16, left: 0, bottom: 4 }}>
+                    <CartesianGrid
+                      strokeDasharray="3 3"
+                      vertical={false}
+                      stroke="#94a3b8"
+                      strokeOpacity={0.22}
+                    />
+                    <XAxis
+                      dataKey="label"
+                      tick={{ fontSize: 11, fill: '#64748b' }}
+                      axisLine={{ stroke: '#cbd5e1', strokeOpacity: 0.4 }}
+                      tickLine={false}
+                      interval={0}
+                    />
+                    <YAxis
+                      domain={[0, 'auto']}
+                      tickFormatter={(v: number) => `₹${formatCompactAxis(v)}`}
+                      tick={{ fontSize: 11, fill: '#059669' }}
+                      axisLine={false}
+                      tickLine={false}
+                      width={58}
+                    />
+                    <Tooltip
+                      cursor={{ stroke: '#94a3b8', strokeDasharray: '3 3' }}
+                      content={<FundsTooltip />}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="amount"
+                      stroke="#059669"
+                      strokeWidth={3}
+                      dot={{ r: 4.5, strokeWidth: 2, fill: '#ffffff', stroke: '#059669' }}
+                      activeDot={{ r: 6.5, fill: '#047857', stroke: '#ffffff', strokeWidth: 2 }}
+                    />
+                  </LineChart>
+                ) : (
+                  <BarChart data={inrData} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
+                    <CartesianGrid
+                      strokeDasharray="3 3"
+                      vertical={false}
+                      stroke="#94a3b8"
+                      strokeOpacity={0.22}
+                    />
+                    <XAxis
+                      dataKey="label"
+                      tick={{ fontSize: 11, fill: '#64748b' }}
+                      axisLine={{ stroke: '#cbd5e1', strokeOpacity: 0.4 }}
+                      tickLine={false}
+                      interval={0}
+                    />
+                    <YAxis
+                      domain={[0, 'auto']}
+                      tickFormatter={(v: number) => `₹${formatCompactAxis(v)}`}
+                      tick={{ fontSize: 11, fill: '#059669' }}
+                      axisLine={false}
+                      tickLine={false}
+                      width={58}
+                    />
+                    <Tooltip
+                      cursor={{ fill: '#94a3b8', fillOpacity: 0.1 }}
+                      content={<FundsTooltip />}
+                    />
+                    <Bar dataKey="amount" radius={[4, 4, 0, 0]} maxBarSize={38}>
+                      {inrData.map((entry) => (
+                        <Cell key={entry.key} fill={entry.color} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                )}
               </ResponsiveContainer>
             </div>
           </div>
@@ -335,38 +409,76 @@ export const FundsChart: React.FC<{
 
             <div className="h-64 w-full min-h-[256px]">
               <ResponsiveContainer width="100%" height="100%" minHeight={240}>
-                <BarChart data={aedData} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    vertical={false}
-                    stroke="#94a3b8"
-                    strokeOpacity={0.22}
-                  />
-                  <XAxis
-                    dataKey="label"
-                    tick={{ fontSize: 11, fill: '#64748b' }}
-                    axisLine={{ stroke: '#cbd5e1', strokeOpacity: 0.4 }}
-                    tickLine={false}
-                    interval={0}
-                  />
-                  <YAxis
-                    domain={[0, 'auto']}
-                    tickFormatter={(v: number) => `AED ${formatCompactAxis(v)}`}
-                    tick={{ fontSize: 11, fill: '#0284c7' }}
-                    axisLine={false}
-                    tickLine={false}
-                    width={62}
-                  />
-                  <Tooltip
-                    cursor={{ fill: '#94a3b8', fillOpacity: 0.1 }}
-                    content={<FundsTooltip />}
-                  />
-                  <Bar dataKey="amount" radius={[4, 4, 0, 0]} maxBarSize={42}>
-                    {aedData.map((entry) => (
-                      <Cell key={entry.key} fill={entry.color} />
-                    ))}
-                  </Bar>
-                </BarChart>
+                {chartType === 'line' ? (
+                  <LineChart data={aedData} margin={{ top: 12, right: 16, left: 0, bottom: 4 }}>
+                    <CartesianGrid
+                      strokeDasharray="3 3"
+                      vertical={false}
+                      stroke="#94a3b8"
+                      strokeOpacity={0.22}
+                    />
+                    <XAxis
+                      dataKey="label"
+                      tick={{ fontSize: 11, fill: '#64748b' }}
+                      axisLine={{ stroke: '#cbd5e1', strokeOpacity: 0.4 }}
+                      tickLine={false}
+                      interval={0}
+                    />
+                    <YAxis
+                      domain={[0, 'auto']}
+                      tickFormatter={(v: number) => `AED ${formatCompactAxis(v)}`}
+                      tick={{ fontSize: 11, fill: '#0284c7' }}
+                      axisLine={false}
+                      tickLine={false}
+                      width={62}
+                    />
+                    <Tooltip
+                      cursor={{ stroke: '#94a3b8', strokeDasharray: '3 3' }}
+                      content={<FundsTooltip />}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="amount"
+                      stroke="#0284c7"
+                      strokeWidth={3}
+                      dot={{ r: 4.5, strokeWidth: 2, fill: '#ffffff', stroke: '#0284c7' }}
+                      activeDot={{ r: 6.5, stroke: '#0369a1', strokeWidth: 2, fill: '#ffffff' }}
+                    />
+                  </LineChart>
+                ) : (
+                  <BarChart data={aedData} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
+                    <CartesianGrid
+                      strokeDasharray="3 3"
+                      vertical={false}
+                      stroke="#94a3b8"
+                      strokeOpacity={0.22}
+                    />
+                    <XAxis
+                      dataKey="label"
+                      tick={{ fontSize: 11, fill: '#64748b' }}
+                      axisLine={{ stroke: '#cbd5e1', strokeOpacity: 0.4 }}
+                      tickLine={false}
+                      interval={0}
+                    />
+                    <YAxis
+                      domain={[0, 'auto']}
+                      tickFormatter={(v: number) => `AED ${formatCompactAxis(v)}`}
+                      tick={{ fontSize: 11, fill: '#0284c7' }}
+                      axisLine={false}
+                      tickLine={false}
+                      width={62}
+                    />
+                    <Tooltip
+                      cursor={{ fill: '#94a3b8', fillOpacity: 0.1 }}
+                      content={<FundsTooltip />}
+                    />
+                    <Bar dataKey="amount" radius={[4, 4, 0, 0]} maxBarSize={42}>
+                      {aedData.map((entry) => (
+                        <Cell key={entry.key} fill={entry.color} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                )}
               </ResponsiveContainer>
             </div>
           </div>

@@ -1541,10 +1541,152 @@ export const AssistanceView: React.FC<{
                       </div>
                     )}
 
-                    {item.status === 'paid' && item.payoutReference && (
-                      <div className="mt-2 font-mono text-xs text-emerald-800 dark:text-emerald-400">
-                        {formatMoney(item.payoutAmount, item.payoutCurrencyCode || 'INR')} ·{' '}
-                        {item.payoutReference}
+                    {/* More Recordings button & expandable recordings panel immediately below attachment */}
+                    {totalRecordingsCount > 0 && (
+                      <div className="mt-3 space-y-2.5">
+                        <button
+                          type="button"
+                          data-testid="more-recordings-btn"
+                          onClick={() =>
+                            setExpandedRecordingsById((prev) => ({
+                              ...prev,
+                              [item.id]: !prev[item.id],
+                            }))
+                          }
+                          aria-expanded={recordingsExpanded}
+                          className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                        >
+                          <Mic className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
+                          <span>
+                            {recordingsExpanded
+                              ? t.hideRecordingsLabel
+                              : `${t.moreRecordingsLabel} (${totalRecordingsCount})`}
+                          </span>
+                          {recordingsExpanded ? (
+                            <ChevronUp className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+
+                        {/* All recordings section immediately below More Recordings button with expand/collapse */}
+                        {recordingsExpanded && totalRecordingsCount > 0 && (
+                          <div
+                            data-testid="lazy-recordings-panel"
+                            className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 dark:border-slate-800 dark:bg-slate-950/60"
+                          >
+                            {requestVoiceAttachments.map((att) => (
+                              <div
+                                key={att.id}
+                                data-testid={`voice-row-${att.id}`}
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900"
+                              >
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                                    {t.requestVoiceNoteLabel} · {att.fileName}
+                                  </div>
+                                  <VoiceNotePlayer
+                                    attachmentId={att.id}
+                                    fileName={att.fileName}
+                                    label={t.voiceNoteAttached}
+                                  />
+                                </div>
+                                {att.canDelete && canDeleteOnCard && (
+                                  <div className="flex items-center gap-1.5">
+                                    {confirmDeleteVoiceId === att.id ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          data-testid={`confirm-delete-voice-${att.id}`}
+                                          disabled={deletingVoiceId === att.id}
+                                          onClick={() => void handleDeleteVoiceAttachment(att.id)}
+                                          className="inline-flex min-h-[32px] items-center gap-1 rounded-md bg-red-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-800 disabled:opacity-60"
+                                        >
+                                          {deletingVoiceId === att.id ? t.loading : t.deleteLabel}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmDeleteVoiceId(null)}
+                                          className="inline-flex min-h-[32px] items-center rounded-md border border-slate-300 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                                        >
+                                          {t.cancel}
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        data-testid={`delete-voice-btn-${att.id}`}
+                                        onClick={() => setConfirmDeleteVoiceId(att.id)}
+                                        className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-red-200 px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                        <span>{t.deleteVoiceRecording}</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+
+                            {voteVoiceNotes.map((v) => {
+                              const attId = v.voiceAttachmentId!;
+                              const voterName =
+                                lang === 'ta' && v.memberNameTa ? v.memberNameTa : v.memberNameEn;
+                              return (
+                                <div
+                                  key={`vote-voice-${attId}`}
+                                  data-testid={`voice-row-${attId}`}
+                                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900"
+                                >
+                                  <div className="min-w-0 flex-1 space-y-1">
+                                    <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                                      {voterName} · {v.voiceFileName || t.voiceNoteAttached}
+                                    </div>
+                                    <VoiceNotePlayer
+                                      attachmentId={attId}
+                                      fileName={v.voiceFileName}
+                                      label={t.voiceNoteAttached}
+                                    />
+                                  </div>
+                                  {v.canDeleteVoice && canDeleteOnCard && (
+                                    <div className="flex items-center gap-1.5">
+                                      {confirmDeleteVoiceId === attId ? (
+                                        <>
+                                          <button
+                                            type="button"
+                                            data-testid={`confirm-delete-voice-${attId}`}
+                                            disabled={deletingVoiceId === attId}
+                                            onClick={() => void handleDeleteVoiceAttachment(attId)}
+                                            className="inline-flex min-h-[32px] items-center gap-1 rounded-md bg-red-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-800 disabled:opacity-60"
+                                          >
+                                            {deletingVoiceId === attId ? t.loading : t.deleteLabel}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setConfirmDeleteVoiceId(null)}
+                                            className="inline-flex min-h-[32px] items-center rounded-md border border-slate-300 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                                          >
+                                            {t.cancel}
+                                          </button>
+                                        </>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          data-testid={`delete-voice-btn-${attId}`}
+                                          onClick={() => setConfirmDeleteVoiceId(attId)}
+                                          className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-red-200 px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                          <span>{t.deleteVoiceRecording}</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1584,8 +1726,8 @@ export const AssistanceView: React.FC<{
                   </div>
                 )}
 
-                {/* WhatsApp-Style Poll Votes & Lazy-Loaded Recordings */}
-                {(item.round || totalRecordingsCount > 0) && (
+                {/* WhatsApp-Style Poll Votes */}
+                {item.round && (
                   <div
                     data-testid="whatsapp-votes-section"
                     className="mt-4 border-t border-slate-100 pt-3.5 dark:border-slate-800"
@@ -1595,43 +1737,11 @@ export const AssistanceView: React.FC<{
                         <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                           {t.committeeReviewsTitle}
                         </span>
-                        {item.round ? (
-                          <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                            · {item.round.approvalsCount}/{item.round.requiredApprovals} required ·{' '}
-                            {item.round.eligibleCommitteeCount} voters
-                          </span>
-                        ) : (
-                          <span className="text-xs text-slate-400">
-                            · Awaiting committee assignment
-                          </span>
-                        )}
+                        <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                          · {item.round.approvalsCount}/{item.round.requiredApprovals} required ·{' '}
+                          {item.round.eligibleCommitteeCount} voters
+                        </span>
                       </div>
-                      {totalRecordingsCount > 0 && (
-                        <button
-                          type="button"
-                          data-testid="more-recordings-btn"
-                          onClick={() =>
-                            setExpandedRecordingsById((prev) => ({
-                              ...prev,
-                              [item.id]: !prev[item.id],
-                            }))
-                          }
-                          aria-expanded={recordingsExpanded}
-                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-100 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                        >
-                          <Mic className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
-                          <span>
-                            {recordingsExpanded
-                              ? t.hideRecordingsLabel
-                              : `${t.moreRecordingsLabel} (${totalRecordingsCount})`}
-                          </span>
-                          {recordingsExpanded ? (
-                            <ChevronUp className="h-3.5 w-3.5" />
-                          ) : (
-                            <ChevronDown className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                      )}
                     </div>
 
                     {item.round && (() => {
@@ -1921,125 +2031,6 @@ export const AssistanceView: React.FC<{
                         </div>
                       );
                     })()}
-
-                    {/* Lazy-loaded recordings panel: ONLY mounted when user clicks "More" */}
-                    {recordingsExpanded && totalRecordingsCount > 0 && (
-                      <div
-                        data-testid="lazy-recordings-panel"
-                        className="mt-3 space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 dark:border-slate-800 dark:bg-slate-950/60"
-                      >
-                        {requestVoiceAttachments.map((att) => (
-                          <div
-                            key={att.id}
-                            data-testid={`voice-row-${att.id}`}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900"
-                          >
-                            <div className="min-w-0 flex-1 space-y-1">
-                              <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                                {t.requestVoiceNoteLabel} · {att.fileName}
-                              </div>
-                              <VoiceNotePlayer
-                                attachmentId={att.id}
-                                fileName={att.fileName}
-                                label={t.voiceNoteAttached}
-                              />
-                            </div>
-                            {att.canDelete && canDeleteOnCard && (
-                              <div className="flex items-center gap-1.5">
-                                {confirmDeleteVoiceId === att.id ? (
-                                  <>
-                                    <button
-                                      type="button"
-                                      data-testid={`confirm-delete-voice-${att.id}`}
-                                      disabled={deletingVoiceId === att.id}
-                                      onClick={() => void handleDeleteVoiceAttachment(att.id)}
-                                      className="inline-flex min-h-[32px] items-center gap-1 rounded-md bg-red-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-800 disabled:opacity-60"
-                                    >
-                                      {deletingVoiceId === att.id ? t.loading : t.deleteLabel}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmDeleteVoiceId(null)}
-                                      className="inline-flex min-h-[32px] items-center rounded-md border border-slate-300 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
-                                    >
-                                      {t.cancel}
-                                    </button>
-                                  </>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    data-testid={`delete-voice-btn-${att.id}`}
-                                    onClick={() => setConfirmDeleteVoiceId(att.id)}
-                                    className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-red-200 px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                    <span>{t.deleteVoiceRecording}</span>
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        ))}
-
-                        {voteVoiceNotes.map((v) => {
-                          const attId = v.voiceAttachmentId!;
-                          const voterName =
-                            lang === 'ta' && v.memberNameTa ? v.memberNameTa : v.memberNameEn;
-                          return (
-                            <div
-                              key={`vote-voice-${attId}`}
-                              data-testid={`voice-row-${attId}`}
-                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900"
-                            >
-                              <div className="min-w-0 flex-1 space-y-1">
-                                <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                                  {voterName} · {v.voiceFileName || t.voiceNoteAttached}
-                                </div>
-                                <VoiceNotePlayer
-                                  attachmentId={attId}
-                                  fileName={v.voiceFileName}
-                                  label={t.voiceNoteAttached}
-                                />
-                              </div>
-                              {v.canDeleteVoice && canDeleteOnCard && (
-                                <div className="flex items-center gap-1.5">
-                                  {confirmDeleteVoiceId === attId ? (
-                                    <>
-                                      <button
-                                        type="button"
-                                        data-testid={`confirm-delete-voice-${attId}`}
-                                        disabled={deletingVoiceId === attId}
-                                        onClick={() => void handleDeleteVoiceAttachment(attId)}
-                                        className="inline-flex min-h-[32px] items-center gap-1 rounded-md bg-red-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-800 disabled:opacity-60"
-                                      >
-                                        {deletingVoiceId === attId ? t.loading : t.deleteLabel}
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => setConfirmDeleteVoiceId(null)}
-                                        className="inline-flex min-h-[32px] items-center rounded-md border border-slate-300 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
-                                      >
-                                        {t.cancel}
-                                      </button>
-                                    </>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      data-testid={`delete-voice-btn-${attId}`}
-                                      onClick={() => setConfirmDeleteVoiceId(attId)}
-                                      className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-red-200 px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
-                                    >
-                                      <Trash2 className="h-3.5 w-3.5" />
-                                      <span>{t.deleteVoiceRecording}</span>
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
                   </div>
                 )}
               </div>
