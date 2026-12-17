@@ -31,6 +31,7 @@ describe('Second-Round Security Remediation & Financial Integrity Checks', () =>
     expect(dockerfile).toContain('COPY package.json package-lock.json ./');
     expect(dockerfile).toContain('npm ci --no-audit --no-fund');
     expect(dockerfile).toContain('npm prune --omit=dev');
+    expect(dockerfile).toContain('/app/src/shared ./src/shared');
     expect(dockerfile).not.toContain('bun.lock');
   });
 

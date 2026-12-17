@@ -33,6 +33,7 @@ COPY --from=builder --chown=node:node /app/server.ts ./server.ts
 COPY --from=builder --chown=node:node /app/src/db ./src/db
 COPY --from=builder --chown=node:node /app/src/lib ./src/lib
 COPY --from=builder --chown=node:node /app/src/server ./src/server
+COPY --from=builder --chown=node:node /app/src/shared ./src/shared
 COPY --from=builder --chown=node:node /app/scripts/deploy-db.ts ./scripts/deploy-db.ts
 
 USER node
