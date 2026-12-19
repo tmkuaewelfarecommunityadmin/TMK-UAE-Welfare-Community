@@ -79,6 +79,17 @@ describe('auth & SSO middleware', () => {
     expect(resPassword.body).toMatchObject({ code: 'SSO_REQUIRED' });
     expect(nextPassword).not.toHaveBeenCalled();
 
+    const resPasswordSuperAdmin = createMockRes();
+    const nextPasswordSuperAdmin = vi.fn();
+    requireSsoForPrivileged(
+      { auth: makeAuth({ authMethod: 'password', roles: ['super_admin'] }) } as AuthedRequest,
+      resPasswordSuperAdmin,
+      nextPasswordSuperAdmin
+    );
+    expect(resPasswordSuperAdmin.statusCode).toBe(403);
+    expect(resPasswordSuperAdmin.body).toMatchObject({ code: 'SSO_REQUIRED' });
+    expect(nextPasswordSuperAdmin).not.toHaveBeenCalled();
+
     const resSso = createMockRes();
     const nextSso = vi.fn();
     requireSsoForPrivileged(

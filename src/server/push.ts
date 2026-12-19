@@ -1,8 +1,10 @@
+import net from 'net';
 import { createRequire } from 'module';
 import type webpushTypes from 'web-push';
 import { eq, inArray } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { pushConfig, pushSubscriptions } from '../db/schema.ts';
+import { assertSafeWebhookDestination, isPrivateOrReservedIp } from './rateLimit.ts';
 
 const require = createRequire(import.meta.url);
 const webpush = require('web-push') as typeof webpushTypes;
@@ -91,6 +93,27 @@ export async function getPublicVapidKey(): Promise<string> {
   return keys.publicKey;
 }
 
+const ALLOWED_PUSH_EXACT_HOSTS = new Set([
+  'fcm.googleapis.com',
+  'android.googleapis.com',
+  'updates.push.services.mozilla.com',
+  'web.push.apple.com',
+]);
+
+const ALLOWED_PUSH_SUFFIX_HOSTS = [
+  '.push.services.mozilla.com',
+  '.notify.windows.com',
+  '.push.apple.com',
+];
+
+function isAllowedPushHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/\.$/, '');
+  if (!host) return false;
+  if (ALLOWED_PUSH_EXACT_HOSTS.has(host)) return true;
+  if (ALLOWED_PUSH_SUFFIX_HOSTS.some((suffix) => host.endsWith(suffix))) return true;
+  return false;
+}
+
 export function validatePushSubscriptionPayload(raw: unknown): {
   endpoint: string;
   p256dh: string;
@@ -127,11 +150,20 @@ export function validatePushSubscriptionPayload(raw: unknown): {
     return null;
   }
 
+  const host = parsed.hostname.trim().toLowerCase();
   const isLocalDev =
-    process.env.NODE_ENV !== 'production' &&
-    (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
-  if (parsed.protocol !== 'https:' && !isLocalDev) {
-    return null;
+    process.env.NODE_ENV !== 'production' && (host === 'localhost' || host === '127.0.0.1');
+
+  if (!isLocalDev) {
+    if (parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (net.isIP(host) !== 0 && isPrivateOrReservedIp(host)) {
+      return null;
+    }
+    if (!isAllowedPushHost(host)) {
+      return null;
+    }
   }
 
   return { endpoint: parsed.toString(), p256dh, auth };
@@ -174,9 +206,26 @@ export async function sendWebPushToUsers(
     await Promise.allSettled(
       subs.map(async (sub) => {
         try {
+          const parsed = new URL(sub.endpoint);
+          const host = parsed.hostname.trim().toLowerCase();
+          const isLocalDev =
+            process.env.NODE_ENV !== 'production' &&
+            (host === 'localhost' || host === '127.0.0.1');
+          if (!isLocalDev) {
+            if (parsed.protocol !== 'https:' || !isAllowedPushHost(host)) {
+              failed++;
+              staleEndpoints.push(sub.endpoint);
+              return;
+            }
+            const isSafeDest = await assertSafeWebhookDestination(parsed);
+            if (!isSafeDest) {
+              failed++;
+              return;
+            }
+          }
           await webpush.sendNotification(
             {
-              endpoint: sub.endpoint,
+              endpoint: parsed.toString(),
               keys: {
                 p256dh: sub.p256dh,
                 auth: sub.auth,

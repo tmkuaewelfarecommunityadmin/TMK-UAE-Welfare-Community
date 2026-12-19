@@ -23,7 +23,22 @@ async function startServer() {
 
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '5mb' }));
+  const smallJsonParser = express.json({ limit: '100kb' });
+  const uploadJsonParser = express.json({ limit: '5mb' });
+  const UPLOAD_JSON_PREFIXES = [
+    '/api/public/assistance',
+    '/api/assistance',
+    '/api/contributions/payments',
+    '/api/auth/profile',
+    '/api/admin/site-config',
+  ];
+  app.use((req, res, next) => {
+    const reqPath = (req.path || '').toLowerCase();
+    const isUploadRoute =
+      reqPath !== '/api/public/assistance/track' &&
+      UPLOAD_JSON_PREFIXES.some((prefix) => reqPath === prefix || reqPath.startsWith(`${prefix}/`));
+    return (isUploadRoute ? uploadJsonParser : smallJsonParser)(req, res, next);
+  });
 
   app.use((req, res, next) => {
     const incomingReqId = req.headers['x-request-id']?.toString().trim();
@@ -40,7 +55,6 @@ async function startServer() {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
     if (process.env.NODE_ENV === 'production' && !req.path.startsWith('/api/attachments/')) {
-      const appEnv = (process.env.APP_ENV || '').trim().toLowerCase();
       const directives = [
         "default-src 'self'",
         "script-src 'self' https://accounts.google.com",
@@ -54,10 +68,8 @@ async function startServer() {
         "object-src 'none'",
         "base-uri 'self'",
         "form-action 'self'",
+        "frame-ancestors 'none'",
       ];
-      if (appEnv === 'prod' || appEnv === 'stage' || appEnv === 'dev') {
-        directives.push("frame-ancestors 'none'");
-      }
       res.setHeader('Content-Security-Policy', directives.join('; '));
     }
     runWithCorrelationId(correlationId, () => next());
@@ -76,9 +88,14 @@ async function startServer() {
         try {
           const originHost = new URL(originHeader).host.toLowerCase();
           const expectedHosts = new Set<string>();
+          const appEnv = (process.env.APP_ENV || '').trim().toLowerCase();
+          const isDeployedEnv = appEnv === 'prod' || appEnv === 'stage' || appEnv === 'dev';
+          const hasConfiguredAppUrl = Boolean(process.env.APP_URL?.trim());
           const forwardedHost = req.headers['x-forwarded-host']?.toString().split(',')[0]?.trim();
           const hostHeader = req.headers.host?.toString().trim();
-          if (forwardedHost) expectedHosts.add(forwardedHost.toLowerCase());
+          if (forwardedHost && !(isDeployedEnv && hasConfiguredAppUrl)) {
+            expectedHosts.add(forwardedHost.toLowerCase());
+          }
           if (hostHeader) expectedHosts.add(hostHeader.toLowerCase());
           if (process.env.APP_URL) {
             try {

@@ -42,6 +42,7 @@ import {
 } from './auth.ts';
 import {
   generateRandomToken,
+  generateSecureResetToken,
   hashPassword,
   sha256Hex,
   signSessionToken,
@@ -64,7 +65,6 @@ import {
   ensureReferenceData,
   getConfiguredAdminUsername,
   getInitialOwnerEmail,
-  INITIAL_SUPER_ADMIN_EMAIL,
   isPredictableAdminUsername,
 } from './seed.ts';
 import { GOOGLE_CLIENT_ID } from '../lib/google-auth.ts';
@@ -152,26 +152,7 @@ async function memberHasSuperAdminRole(
     .innerJoin(roles, eq(memberRoles.roleId, roles.id))
     .where(and(eq(memberRoles.memberId, memberId), eq(roles.code, 'super_admin')))
     .limit(1);
-  if (roleHit) return true;
-
-  const [memberRow] = await executor
-    .select({ email: members.email })
-    .from(members)
-    .where(eq(members.id, memberId))
-    .limit(1);
-  if (memberRow?.email && memberRow.email.trim().toLowerCase() === INITIAL_SUPER_ADMIN_EMAIL) {
-    return true;
-  }
-
-  const [accountRow] = await executor
-    .select({ recoveryEmail: userAccounts.recoveryEmail })
-    .from(userAccounts)
-    .where(eq(userAccounts.memberId, memberId))
-    .limit(1);
-  return Boolean(
-    accountRow?.recoveryEmail &&
-      accountRow.recoveryEmail.trim().toLowerCase() === INITIAL_SUPER_ADMIN_EMAIL
-  );
+  return Boolean(roleHit);
 }
 
 async function generateNextAssistanceRequestNumber(
@@ -200,6 +181,7 @@ async function insertAttachmentRecord(
     sizeBytes: number;
     fileDataBase64: string;
     uploadedByUserId?: string | null;
+    uploadedKeysTracker?: string[];
   }
 ): Promise<{ id: string; storageObjectKey: string | null }> {
   let storageObjectKey: string | null = null;
@@ -213,6 +195,9 @@ async function insertAttachmentRecord(
       contentType: params.mimeType,
     });
     storageObjectKey = objectPath;
+    if (params.uploadedKeysTracker) {
+      params.uploadedKeysTracker.push(objectPath);
+    }
     storedBase64 = null;
   }
 
@@ -794,7 +779,7 @@ export function createApiRouter(): express.Router {
         .limit(1);
 
       if (account && account.status === 'active') {
-        const rawReset = generateRandomToken('RST');
+        const rawReset = generateSecureResetToken('RST');
         const expiresAt = new Date(Date.now() + 30 * 60_000);
         await db
           .update(userAccounts)
@@ -834,6 +819,7 @@ export function createApiRouter(): express.Router {
                   'X-VWCF-Signature': `sha256=${sig.signature}`,
                 },
                 body: payloadJson,
+                redirect: 'error',
                 signal: AbortSignal.timeout(5000),
               });
               deliveredViaWebhook = resp.ok;
@@ -1221,6 +1207,9 @@ export function createApiRouter(): express.Router {
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
+        if (!(await checkDistributedRateLimit(`notif-list:${auth.userAccountId}`, 120, 5 * 60_000))) {
+          return res.status(429).json({ error: 'Too many notification requests. Please wait and retry.' });
+        }
         const items = await db
           .select()
           .from(notifications)
@@ -1262,6 +1251,9 @@ export function createApiRouter(): express.Router {
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
+        if (!(await checkDistributedRateLimit(`notif-read-all:${auth.userAccountId}`, 30, 5 * 60_000))) {
+          return res.status(429).json({ error: 'Too many notification updates. Please wait and retry.' });
+        }
         await db
           .update(notifications)
           .set({ isRead: true, readAt: new Date() })
@@ -1286,6 +1278,9 @@ export function createApiRouter(): express.Router {
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
+        if (!(await checkDistributedRateLimit(`notif-read:${auth.userAccountId}`, 60, 5 * 60_000))) {
+          return res.status(429).json({ error: 'Too many notification updates. Please wait and retry.' });
+        }
         const notificationId = String(req.params.id || '').trim();
         if (!isValidUuid(notificationId)) {
           return res.status(400).json({ error: 'Invalid notification ID.' });
@@ -1319,6 +1314,9 @@ export function createApiRouter(): express.Router {
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
+        if (!(await checkDistributedRateLimit(`push-vapid:${auth.userAccountId}`, 60, 5 * 60_000))) {
+          return res.status(429).json({ error: 'Too many push key requests. Please wait and retry.' });
+        }
         const [publicKey, existingSubs] = await Promise.all([
           getPublicVapidKey(),
           db
@@ -1345,6 +1343,9 @@ export function createApiRouter(): express.Router {
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
+        if (!(await checkDistributedRateLimit(`push-sub:${auth.userAccountId}`, 20, 15 * 60_000))) {
+          return res.status(429).json({ error: 'Too many push subscription updates. Please wait and retry.' });
+        }
         const validated = validatePushSubscriptionPayload(req.body?.subscription || req.body);
         if (!validated) {
           return res.status(400).json({ error: 'Invalid Web Push subscription payload.' });
@@ -1385,6 +1386,9 @@ export function createApiRouter(): express.Router {
     async (req: AuthedRequest, res) => {
       try {
         const auth = req.auth!;
+        if (!(await checkDistributedRateLimit(`push-unsub:${auth.userAccountId}`, 20, 15 * 60_000))) {
+          return res.status(429).json({ error: 'Too many push unsubscribe requests. Please wait and retry.' });
+        }
         const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
         if (endpoint) {
           await db
@@ -3233,7 +3237,7 @@ export function createApiRouter(): express.Router {
           return res.status(409).json({ error: 'Cannot issue a reset token for a disabled account.' });
         }
 
-        const rawReset = generateRandomToken('RST');
+        const rawReset = generateSecureResetToken('RST');
         const expiresAt = new Date(Date.now() + 30 * 60_000);
 
         await db.transaction(async (tx) => {
@@ -3839,35 +3843,39 @@ export function createApiRouter(): express.Router {
           return null;
         })();
 
-      const createdResult = await db.transaction(async (tx) => {
-        const [submission] = await tx
-          .insert(paymentSubmissions)
-          .values({
-            memberId: targetMemberId,
-            contributionDueId,
-            submittedByUserId: auth.userAccountId,
-            collectedByMemberId,
-            collectedByUserId,
-            paymentDate,
-            amount: amountNum.toFixed(2),
-            currencyCode,
-            paymentMethod,
-            transactionReference,
-            notes,
-            status: 'pending',
-            createdBy: auth.userAccountId,
-            updatedBy: auth.userAccountId,
-          })
-          .returning();
+      const uploadedGcsKeys: string[] = [];
+      let createdResult;
+      try {
+        createdResult = await db.transaction(async (tx) => {
+          const [submission] = await tx
+            .insert(paymentSubmissions)
+            .values({
+              memberId: targetMemberId,
+              contributionDueId,
+              submittedByUserId: auth.userAccountId,
+              collectedByMemberId,
+              collectedByUserId,
+              paymentDate,
+              amount: amountNum.toFixed(2),
+              currencyCode,
+              paymentMethod,
+              transactionReference,
+              notes,
+              status: 'pending',
+              createdBy: auth.userAccountId,
+              updatedBy: auth.userAccountId,
+            })
+            .returning();
 
-        if (attachmentData) {
-          await insertAttachmentRecord(tx, {
-            entityType: 'payment_submission',
-            entityId: submission.id,
-            ...attachmentData,
-            uploadedByUserId: auth.userAccountId,
-          });
-        }
+          if (attachmentData) {
+            await insertAttachmentRecord(tx, {
+              entityType: 'payment_submission',
+              entityId: submission.id,
+              ...attachmentData,
+              uploadedByUserId: auth.userAccountId,
+              uploadedKeysTracker: uploadedGcsKeys,
+            });
+          }
 
         let recipientPush: { title: string; body: string } | null = null;
         if (notifyRecipientForPayment && collectedByUserId) {
@@ -3909,8 +3917,14 @@ export function createApiRouter(): express.Router {
           },
         });
 
-        return { submission, recipientPush };
-      });
+          return { submission, recipientPush };
+        });
+      } catch (txErr) {
+        for (const key of uploadedGcsKeys) {
+          void deleteObjectFromGcs(key);
+        }
+        throw txErr;
+      }
 
       void pushPayload;
       if (createdResult.recipientPush && collectedByUserId) {
@@ -3951,9 +3965,24 @@ export function createApiRouter(): express.Router {
           );
 
           const approvedTransactions: string[] = [];
+          let skippedSelfSubmitted = 0;
           for (const rawRow of pendingRows.rows) {
             const row = rawRow as Record<string, any>;
             const submissionId = String(row.id);
+            if (row.submitted_by_user_id && row.submitted_by_user_id === auth.userAccountId) {
+              await recordAudit(tx, {
+                actorUserId: auth.userAccountId,
+                actorMemberId: auth.memberId,
+                actorUsername: auth.username,
+                actorRoleCodes: auth.roles,
+                entityType: 'payment_submission',
+                entityId: submissionId,
+                action: 'payment_self_approval_blocked',
+                reason: 'Separation of duties violation in bulk approval',
+              });
+              skippedSelfSubmitted += 1;
+              continue;
+            }
             const amountMinor = toMinorUnits(row.amount);
             const currencyCode = row.currency_code as 'INR' | 'AED';
             const rate = currencyCode === 'INR' ? 1 : DEFAULT_AED_TO_INR_REPORTING_RATE;
@@ -4051,6 +4080,7 @@ export function createApiRouter(): express.Router {
 
           return {
             approvedCount: approvedTransactions.length,
+            skippedSelfSubmitted,
             transactionNumbers: approvedTransactions,
           };
         });
@@ -4704,6 +4734,15 @@ export function createApiRouter(): express.Router {
           });
         }
 
+        if (att.entityType === 'assistance_approval' && auth.authMethod !== 'sso') {
+          throw Object.assign(
+            new Error(
+              'Forbidden: Deleting committee vote voice recordings requires signing in with Google SSO.'
+            ),
+            { statusCode: 403, code: 'SSO_REQUIRED' }
+          );
+        }
+
         if (!att.uploadedByUserId || att.uploadedByUserId !== auth.userAccountId) {
           throw Object.assign(
             new Error('Forbidden: Only the user who added this voice recording can delete it.'),
@@ -4779,9 +4818,18 @@ export function createApiRouter(): express.Router {
 
       return res.json({ ok: true, deletedId: deleted?.id || attId });
     } catch (error: any) {
-      return res
-        .status(error.statusCode || 500)
-        .json({ error: error.message || 'Failed to delete voice recording.' });
+      const code = Number(error?.statusCode) || 500;
+      if (code === 500) {
+        console.error('Delete voice recording error:', error);
+        return res.status(500).json({ error: 'Failed to delete voice recording.' });
+      }
+      const payload: Record<string, unknown> = {
+        error: error.message || 'Failed to delete voice recording.',
+      };
+      if (error?.code) {
+        payload.code = error.code;
+      }
+      return res.status(code).json(payload);
     }
   });
 
@@ -5360,8 +5408,11 @@ export function createApiRouter(): express.Router {
         }
       }
 
-      const created = await db.transaction(async (tx) => {
-        const requestNumber = await generateNextAssistanceRequestNumber(tx);
+      const uploadedGcsKeys: string[] = [];
+      let created;
+      try {
+        created = await db.transaction(async (tx) => {
+          const requestNumber = await generateNextAssistanceRequestNumber(tx);
         const committeeRole = await tx
           .select()
           .from(roles)
@@ -5427,6 +5478,7 @@ export function createApiRouter(): express.Router {
             entityId: row.id,
             ...attachmentData,
             uploadedByUserId: auth.userAccountId,
+            uploadedKeysTracker: uploadedGcsKeys,
           });
         }
 
@@ -5436,6 +5488,7 @@ export function createApiRouter(): express.Router {
             entityId: row.id,
             ...voiceAttachmentData,
             uploadedByUserId: auth.userAccountId,
+            uploadedKeysTracker: uploadedGcsKeys,
           });
         }
 
@@ -5467,8 +5520,14 @@ export function createApiRouter(): express.Router {
           },
         });
 
-        return { row, notifDispatch };
-      });
+          return { row, notifDispatch };
+        });
+      } catch (txErr) {
+        for (const key of uploadedGcsKeys) {
+          void deleteObjectFromGcs(key);
+        }
+        throw txErr;
+      }
 
       void sendWebPushToUsers(created.notifDispatch.recipientUserIds, {
         title: created.notifDispatch.titleEn,
@@ -5515,8 +5574,11 @@ export function createApiRouter(): express.Router {
               .filter((id: string) => isValidUuid(id))
           : [];
 
-        const updatedRow = await db.transaction(async (tx) => {
-          const locked = await tx.execute(
+        const uploadedGcsKeys: string[] = [];
+        let updatedResult;
+        try {
+          updatedResult = await db.transaction(async (tx) => {
+            const locked = await tx.execute(
             sql`SELECT * FROM assistance_requests WHERE id = ${requestId} FOR UPDATE`
           );
           const existing = locked.rows[0] as Record<string, any> | undefined;
@@ -5670,6 +5732,7 @@ export function createApiRouter(): express.Router {
             }
           }
 
+          const deletedVoiceStorageKeys: string[] = [];
           if (removeVoiceIds.length > 0 && existing.status !== 'paid') {
             const deletedVoiceRows = await tx
               .delete(attachments)
@@ -5685,7 +5748,7 @@ export function createApiRouter(): express.Router {
               .returning({ storageObjectKey: attachments.storageObjectKey });
             for (const deletedVoice of deletedVoiceRows) {
               if (deletedVoice.storageObjectKey) {
-                void deleteObjectFromGcs(deletedVoice.storageObjectKey);
+                deletedVoiceStorageKeys.push(deletedVoice.storageObjectKey);
               }
             }
           }
@@ -5696,6 +5759,7 @@ export function createApiRouter(): express.Router {
               entityId: requestId,
               ...editVoiceData,
               uploadedByUserId: auth.userAccountId,
+              uploadedKeysTracker: uploadedGcsKeys,
             });
           }
 
@@ -5725,10 +5789,20 @@ export function createApiRouter(): express.Router {
             },
           });
 
-          return saved;
-        });
+            return { saved, deletedVoiceStorageKeys };
+          });
+        } catch (txErr) {
+          for (const key of uploadedGcsKeys) {
+            void deleteObjectFromGcs(key);
+          }
+          throw txErr;
+        }
 
-        return res.json({ request: updatedRow });
+        for (const key of updatedResult.deletedVoiceStorageKeys) {
+          void deleteObjectFromGcs(key);
+        }
+
+        return res.json({ request: updatedResult.saved });
       } catch (error: any) {
         return res
           .status(error.statusCode || 500)
@@ -5755,7 +5829,11 @@ export function createApiRouter(): express.Router {
         if (!isValidUuid(requestId)) {
           return res.status(400).json({ error: 'Invalid assistance request ID.' });
         }
-        const decision = req.body?.decision === 'rejected' ? 'rejected' : 'approved';
+        const rawDecision = req.body?.decision;
+        if (rawDecision !== 'approved' && rawDecision !== 'rejected') {
+          return res.status(400).json({ error: "Decision must be 'approved' or 'rejected'." });
+        }
+        const decision: 'approved' | 'rejected' = rawDecision;
         const comments = String(req.body?.comments || '').trim().slice(0, 1000) || null;
         const keepExistingVoice = Boolean(req.body?.keepExistingVoice);
         let voiceAttachment: ReturnType<typeof validateVoiceAttachmentPayload> = null;
@@ -5767,8 +5845,11 @@ export function createApiRouter(): express.Router {
           }
         }
 
-        const outcome = await db.transaction(async (tx) => {
-          const lockedReq = await tx.execute(
+        const uploadedGcsKeys: string[] = [];
+        let outcome;
+        try {
+          outcome = await db.transaction(async (tx) => {
+            const lockedReq = await tx.execute(
             sql`SELECT * FROM assistance_requests WHERE id = ${requestId} FOR UPDATE`
           );
           const reqRow = lockedReq.rows[0] as Record<string, any> | undefined;
@@ -5848,6 +5929,7 @@ export function createApiRouter(): express.Router {
               entityId: approvalId,
               ...voiceAttachment,
               uploadedByUserId: auth.userAccountId,
+              uploadedKeysTracker: uploadedGcsKeys,
             });
             voiceAttachmentId = insertedVoice.id;
             if (existingVote?.voiceAttachmentId) {
@@ -5866,6 +5948,7 @@ export function createApiRouter(): express.Router {
             );
           }
 
+          const replacedVoiceStorageKeys: string[] = [];
           if (existingVote) {
             await tx
               .update(assistanceApprovals)
@@ -5884,7 +5967,7 @@ export function createApiRouter(): express.Router {
                 .returning({ storageObjectKey: attachments.storageObjectKey });
               for (const row of deletedOldVoice) {
                 if (row.storageObjectKey) {
-                  void deleteObjectFromGcs(row.storageObjectKey);
+                  replacedVoiceStorageKeys.push(row.storageObjectKey);
                 }
               }
             }
@@ -5984,17 +6067,28 @@ export function createApiRouter(): express.Router {
             reason: comments || (voiceAttachmentId ? 'Voice recording' : null),
           });
 
-          return {
-            status: nextStatus,
-            approvedCount,
-            rejectedCount,
-            requiredApprovals: round.requiredApprovals,
-            voiceAttachmentId,
-            updated: Boolean(existingVote),
-            committeePush,
-            treasurerPush,
-          };
-        });
+            return {
+              status: nextStatus,
+              approvedCount,
+              rejectedCount,
+              requiredApprovals: round.requiredApprovals,
+              voiceAttachmentId,
+              updated: Boolean(existingVote),
+              committeePush,
+              treasurerPush,
+              replacedVoiceStorageKeys,
+            };
+          });
+        } catch (txErr) {
+          for (const key of uploadedGcsKeys) {
+            void deleteObjectFromGcs(key);
+          }
+          throw txErr;
+        }
+
+        for (const key of outcome.replacedVoiceStorageKeys) {
+          void deleteObjectFromGcs(key);
+        }
 
         if (outcome.committeePush) {
           void sendWebPushToUsers(outcome.committeePush.recipientUserIds, {
@@ -6060,7 +6154,7 @@ export function createApiRouter(): express.Router {
         const accountCode = String(body.accountCode || (payoutCurrency === 'AED' ? '1030' : '1010'));
         const payoutReference = String(body.payoutReference || '').trim();
         const payoutDate = String(body.payoutDate || new Date().toISOString().slice(0, 10));
-        const idempotencyKey = String(body.idempotencyKey || `asst-payout-${requestId}`);
+        const idempotencyKey = `asst-payout-${requestId}`;
 
         if (!isValidIsoDate(payoutDate)) {
           return res.status(400).json({ error: 'Payout date must be in YYYY-MM-DD format.' });
@@ -6090,7 +6184,10 @@ export function createApiRouter(): express.Router {
           });
         }
 
-        const result = await db.transaction(async (tx) => {
+        const uploadedGcsKeys: string[] = [];
+        let result;
+        try {
+          result = await db.transaction(async (tx) => {
           const locked = await tx.execute(
             sql`SELECT * FROM assistance_requests WHERE id = ${requestId} FOR UPDATE`
           );
@@ -6110,6 +6207,23 @@ export function createApiRouter(): express.Router {
             throw Object.assign(
               new Error(`Payout blocked: request status is "${reqRow.status}", must be "approved".`),
               { statusCode: 409 }
+            );
+          }
+
+          if (payoutCurrency !== reqRow.currency_code) {
+            throw Object.assign(
+              new Error(
+                `Payout currency (${payoutCurrency}) must match approved request currency (${reqRow.currency_code}).`
+              ),
+              { statusCode: 400 }
+            );
+          }
+          if (toMinorUnits(payoutAmountNum) !== toMinorUnits(reqRow.requested_amount)) {
+            throw Object.assign(
+              new Error(
+                `Payout amount (${payoutAmountNum.toFixed(2)}) must match approved request amount (${Number(reqRow.requested_amount).toFixed(2)}).`
+              ),
+              { statusCode: 400 }
             );
           }
 
@@ -6167,6 +6281,7 @@ export function createApiRouter(): express.Router {
             entityId: requestId,
             ...payoutAttachmentData,
             uploadedByUserId: auth.userAccountId,
+            uploadedKeysTracker: uploadedGcsKeys,
           });
 
           await tx
@@ -6224,13 +6339,19 @@ export function createApiRouter(): express.Router {
             reason: overrideReason || null,
           });
 
-          return {
-            alreadyPaid: false,
-            transactionId: posted.transactionId,
-            transactionNumber: posted.transactionNumber,
-            allPaidPush,
-          };
-        });
+            return {
+              alreadyPaid: false,
+              transactionId: posted.transactionId,
+              transactionNumber: posted.transactionNumber,
+              allPaidPush,
+            };
+          });
+        } catch (txErr) {
+          for (const key of uploadedGcsKeys) {
+            void deleteObjectFromGcs(key);
+          }
+          throw txErr;
+        }
 
         if (result.allPaidPush) {
           void sendWebPushToUsers(result.allPaidPush.recipientUserIds, {
@@ -6626,18 +6747,30 @@ export function createApiRouter(): express.Router {
         const otherCur = isValidCurrency(body.otherChargesCurrency)
           ? body.otherChargesCurrency
           : 'INR';
-        const idempotencyKey = String(body.idempotencyKey || `uae-settle-${month}`);
+        const idempotencyKey = `uae-settle-${month}`;
 
         if (!Number.isFinite(rate) || rate <= 0 || rate > 10000 || !bankReference) {
           return res.status(400).json({
             error: 'Valid positive exchange rate (<= 10,000) and bank reference are required.',
           });
         }
-        if (txCharge < 0 || taxAmt < 0 || otherAmt < 0) {
-          return res.status(400).json({ error: 'Charges cannot be negative.' });
+        for (const [label, val] of [
+          ['Transaction charge', txCharge],
+          ['Tax amount', taxAmt],
+          ['Other charges', otherAmt],
+        ] as const) {
+          if (!Number.isFinite(val) || val < 0 || val > 10_000_000) {
+            return res.status(400).json({
+              error: `${label} must be a finite number between 0 and 10,000,000.`,
+            });
+          }
         }
 
         const result = await db.transaction(async (tx) => {
+          await tx.execute(
+            sql`SELECT pg_advisory_xact_lock(hashtext(${'uae-settle:' + settlementMonthKey}))`
+          );
+
           const [existing] = await tx
             .select()
             .from(monthlyUaeSettlements)
@@ -6799,8 +6932,19 @@ export function createApiRouter(): express.Router {
 
         return res.status(201).json(result);
       } catch (error: any) {
+        const pgCode = error?.code || error?.cause?.code;
+        if (pgCode === '23505') {
+          return res.status(409).json({
+            error: 'Settlement for this month is already confirmed.',
+          });
+        }
+        const statusCode = Number(error?.statusCode) || 500;
+        if (statusCode === 500) {
+          console.error('Settlement confirmation failed:', error);
+          return res.status(500).json({ error: 'Settlement confirmation failed.' });
+        }
         return res
-          .status(error.statusCode || 500)
+          .status(statusCode)
           .json({ error: error.message || 'Settlement confirmation failed.' });
       }
     }

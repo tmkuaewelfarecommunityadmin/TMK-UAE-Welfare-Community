@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fundAccounts, fundTransactions, ledgerEntries } from '../../src/db/schema.ts';
 import {
+  decimalStringToMinorUnits,
   fromMinorUnits,
   getAccountBalances,
   postBalancedTransaction,
@@ -99,6 +100,12 @@ describe('ledger accounting rules', () => {
     expect(() => toMinorUnits('invalid')).toThrow('Invalid monetary amount.');
     expect(fromMinorUnits(50000)).toBe('500.00');
     expect(fromMinorUnits(123456)).toBe('1234.56');
+    expect(decimalStringToMinorUnits('99999999999.99')).toBe(9999999999999);
+    expect(decimalStringToMinorUnits('19.9950')).toBe(2000);
+    expect(decimalStringToMinorUnits('-12.34')).toBe(-1234);
+    expect(decimalStringToMinorUnits('0.0000')).toBe(0);
+    expect(decimalStringToMinorUnits('1.25e2')).toBe(12500);
+    expect(() => decimalStringToMinorUnits('NaN')).toThrow('Invalid monetary amount.');
   });
 
   it('returns existing transaction immediately on idempotency key hit', async () => {

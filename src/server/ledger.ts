@@ -5,6 +5,47 @@ import { fundAccounts, fundTransactions, ledgerEntries } from '../db/schema.ts';
 
 type DbExecutor = typeof DbType | Parameters<Parameters<typeof DbType.transaction>[0]>[0];
 
+export function decimalStringToMinorUnits(value: string | number): number {
+  const raw = (typeof value === 'number' ? String(value) : String(value ?? '0')).trim();
+  if (!raw) return 0;
+  const match = raw.match(/^([+-])?(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/);
+  if (!match) {
+    throw new Error('Invalid monetary amount.');
+  }
+  const sign = match[1] === '-' ? -1n : 1n;
+  let intPart = match[2];
+  let fracPart = match[3] || '';
+  const exp = match[4] ? Number(match[4]) : 0;
+  if (!Number.isInteger(exp) || Math.abs(exp) > 18) {
+    throw new Error('Invalid monetary amount.');
+  }
+  if (exp !== 0) {
+    const digits = intPart + fracPart;
+    const decPos = intPart.length + exp;
+    if (decPos <= 0) {
+      intPart = '0';
+      fracPart = '0'.repeat(-decPos) + digits;
+    } else if (decPos >= digits.length) {
+      intPart = digits + '0'.repeat(decPos - digits.length);
+      fracPart = '';
+    } else {
+      intPart = digits.slice(0, decPos);
+      fracPart = digits.slice(decPos);
+    }
+  }
+  const padded = (fracPart + '00').slice(0, 2);
+  let minor = BigInt(intPart + padded);
+  if (fracPart.length > 2 && Number(fracPart[2]) >= 5) {
+    minor += 1n;
+  }
+  const signedMinor = sign * minor;
+  const num = Number(signedMinor);
+  if (!Number.isSafeInteger(num)) {
+    throw new Error('Monetary amount exceeds safe integer precision.');
+  }
+  return num === 0 ? 0 : num;
+}
+
 export function toMinorUnits(amount: number | string): number {
   const num = typeof amount === 'string' ? Number(amount) : amount;
   if (!Number.isFinite(num)) {
@@ -180,7 +221,7 @@ export async function getAccountBalances(
   const debitMap = new Map<string, number>();
   const creditMap = new Map<string, number>();
   for (const row of sums) {
-    const minor = Math.round(Number(row.total) * 100);
+    const minor = decimalStringToMinorUnits(row.total);
     if (row.side === 'debit') {
       debitMap.set(row.fundAccountId, minor);
     } else {

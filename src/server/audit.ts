@@ -17,22 +17,31 @@ export function getActiveCorrelationId(): string | undefined {
 
 const SENSITIVE_KEYS = new Set([
   'password',
-  'currentPassword',
-  'newPassword',
-  'passwordHash',
+  'currentpassword',
+  'newpassword',
+  'passwordhash',
   'password_hash',
-  'resetToken',
-  'resetTokenHash',
+  'resettoken',
+  'resettokenhash',
   'reset_token_hash',
+  'resetlink',
   'token',
-  'idToken',
+  'idtoken',
   'authorization',
   'cookie',
   'secret',
-  'sessionSecret',
-  'publicTrackingToken',
-  'publicTrackingTokenHash',
-  'fileDataBase64',
+  'sessionsecret',
+  'webhooksecret',
+  'apikey',
+  'privatekey',
+  'vapidprivatekey',
+  'p256dh',
+  'auth',
+  'signedurl',
+  'recoveryemail',
+  'publictrackingtoken',
+  'publictrackingtokenhash',
+  'filedatabase64',
 ]);
 
 function redactValue(value: unknown): unknown {
@@ -44,7 +53,7 @@ function redactValue(value: unknown): unknown {
   }
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (SENSITIVE_KEYS.has(k)) {
+    if (SENSITIVE_KEYS.has(k.toLowerCase())) {
       out[k] = '[REDACTED]';
     } else {
       out[k] = redactValue(v);

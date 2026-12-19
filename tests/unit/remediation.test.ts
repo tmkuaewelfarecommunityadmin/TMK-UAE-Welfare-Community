@@ -15,17 +15,21 @@ function readRepoFile(relPath: string): string {
 describe('Second-Round Security Remediation & Financial Integrity Checks', () => {
   it('enforces lockfile, package manager hygiene, and blocking vulnerability audit across CI and Dockerfile (SEC-001)', () => {
     expect(fs.existsSync(path.resolve(process.cwd(), 'package-lock.json'))).toBe(true);
+    expect(fs.existsSync(path.resolve(process.cwd(), 'bun.lock'))).toBe(false);
     const dockerignore = readRepoFile('.dockerignore');
     expect(dockerignore).toContain('bun.lock');
 
     const workflow = readRepoFile('.github/workflows/deploy-pipeline.yml');
     expect(workflow).toContain('npm ci --no-audit --no-fund');
     expect(workflow).toContain('npm audit --omit=dev --audit-level=high');
+    expect(workflow).toContain('continue-on-error: true');
+    expect(workflow).toContain('npm audit --audit-level=high');
     expect(workflow).not.toMatch(/npm audit[^\n]*\|\|\s*true/);
     expect(workflow).not.toContain('bun install');
     expect(workflow).not.toContain('CiEphemeralPass');
     expect(workflow).not.toContain("|| 'admin'");
     expect(workflow).not.toContain('SEED_ADMIN_USERNAME: admin');
+    expect(workflow).toContain("SEED_ADMIN_USERNAME cannot be predictable default");
 
     const dockerfile = readRepoFile('Dockerfile');
     expect(dockerfile).toContain('COPY package.json package-lock.json ./');
@@ -274,8 +278,11 @@ describe('Second-Round Security Remediation & Financial Integrity Checks', () =>
     const seedSrc = readRepoFile('src/server/seed.ts');
     const authSrc = readRepoFile('src/server/auth.ts');
     const rolesSrc = readRepoFile('src/shared/roles.ts');
-    expect(seedSrc).toContain("export const INITIAL_SUPER_ADMIN_EMAIL = 'tmkuaewelfarecommunityadmin@gmail.com';");
+    expect(seedSrc).not.toContain('tmkuaewelfarecommunityadmin@gmail.com');
+    expect(seedSrc).toContain("process.env.SEED_SUPER_ADMIN_EMAIL || ''");
     expect(authSrc).toContain("r === 'super_admin' && allowedRoles.includes('admin')");
+    expect(authSrc).not.toContain('!isSuperAdmin');
+    expect(routesSrc).not.toContain('INITIAL_SUPER_ADMIN_EMAIL');
     expect(routesSrc).toContain('validateSuperAdminMutation(');
     expect(rolesSrc).toContain('Forbidden: Super Admin user can only be modified by themselves.');
     expect(rolesSrc).toContain('Forbidden: Super Admin user roles cannot be modified by another user.');
@@ -287,12 +294,26 @@ describe('Second-Round Security Remediation & Financial Integrity Checks', () =>
     expect(authPortalSrc).toContain('track-date-input');
     expect(authPortalSrc).toContain('track-sequence-input');
 
-    // Production schema push ensures super_admin role exists in roles table
+    // Production schema push ensures super_admin role exists in roles table & revokes mutation on append-only tables
     const pkgJson = readRepoFile('package.json');
     const deployDbSrc = readRepoFile('scripts/deploy-db.ts');
+    const googleAuthSrc = readRepoFile('src/lib/google-auth.ts');
+    const serverSrc = readRepoFile('server.ts');
+    const pushSrc = readRepoFile('src/server/push.ts');
+    const swPushSrc = readRepoFile('public/sw-push.js');
+    const gcsSrc = readRepoFile('src/server/gcs.ts');
     expect(pkgJson).toContain('"db:push": "drizzle-kit push --config=src/db/drizzle.config.ts && tsx src/db/seed.ts"');
     expect(deployDbSrc).toContain('verifySystemRoles');
     expect(deployDbSrc).toContain("'super_admin'");
+    expect(deployDbSrc).toContain('REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.audit_logs');
+    expect(deployDbSrc).toContain('REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.ledger_entries');
+    expect(deployDbSrc).toContain('GRANT UPDATE (status) ON TABLE public.fund_transactions');
+    expect(googleAuthSrc).not.toContain('187598253016-r6fd7vkljnh9k3564ia26h60lbf31bq3.apps.googleusercontent.com');
+    expect(serverSrc).toContain("limit: '100kb'");
+    expect(serverSrc).toContain("limit: '5mb'");
+    expect(pushSrc).toContain('ALLOWED_PUSH_EXACT_HOSTS');
+    expect(swPushSrc).toContain('sanitizeNotificationUrl');
+    expect(gcsSrc).toContain('validateGcsObjectKey');
 
     // User profile pictures exposed in member details & assistance votes and rendered in WhatsApp poll UI
     expect(routesSrc).toContain('avatarUrl: userAccounts.avatarDataUrl');
@@ -301,5 +322,66 @@ describe('Second-Round Security Remediation & Financial Integrity Checks', () =>
     expect(assistanceViewSrc).toContain('poll-option-approved-');
     expect(assistanceViewSrc).toContain('view-votes-btn-');
     expect(assistanceViewSrc).toContain('whatsapp-poll-details-modal');
+  });
+
+  it('enforces Third-Round security remediation safeguards (R3-001 through R3-011)', () => {
+    const routesSrc = readRepoFile('src/server/routes.ts');
+    const pkgSrc = readRepoFile('package.json');
+    const ledgerSrc = readRepoFile('src/server/ledger.ts');
+    const auditSrc = readRepoFile('src/server/audit.ts');
+    const cryptoSrc = readRepoFile('src/server/crypto.ts');
+
+    // R3-001: Bulk approval skips self-submitted pending payments with audit log
+    expect(routesSrc).toContain('skippedSelfSubmitted');
+    expect(routesSrc).toContain('Separation of duties violation in bulk approval');
+
+    // R3-002: Payout enforces parity with approved amount & currency + server-derived idempotency key
+    expect(routesSrc).toContain('const idempotencyKey = `asst-payout-${requestId}`;');
+    expect(routesSrc).toContain('must match approved request currency');
+    expect(routesSrc).toContain('must match approved request amount');
+
+    // R3-003: Vote decision must strictly be 'approved' or 'rejected'
+    expect(routesSrc).toContain("if (rawDecision !== 'approved' && rawDecision !== 'rejected')");
+
+    // R3-004: Settlement enforces finite bounds, advisory lock, 23505->409, and server-derived idempotency key
+    expect(routesSrc).toContain('const idempotencyKey = `uae-settle-${month}`;');
+    expect(routesSrc).toContain('pg_advisory_xact_lock(hashtext(');
+    expect(routesSrc).toContain("if (pgCode === '23505')");
+    expect(routesSrc).toContain('must be a finite number between 0 and 10,000,000.');
+
+    // R3-005: Committee vote voice deletion requires SSO and masks unexpected 500 errors
+    expect(routesSrc).toContain("att.entityType === 'assistance_approval' && auth.authMethod !== 'sso'");
+    expect(routesSrc).toContain("console.error('Delete voice recording error:', error);");
+
+    // R3-006: Outbound password reset webhook forbids HTTP redirects
+    expect(routesSrc).toContain("redirect: 'error'");
+
+    // R3-007: GCS upload rollback cleanup & post-commit deletion queue
+    expect(routesSrc).toContain('uploadedKeysTracker?: string[]');
+    expect(routesSrc).toContain('replacedVoiceStorageKeys');
+    expect(routesSrc).toContain('deletedVoiceStorageKeys');
+
+    // R3-008: Case-insensitive expanded audit redaction
+    expect(auditSrc).toContain('SENSITIVE_KEYS.has(k.toLowerCase())');
+    expect(auditSrc).toContain("'webhooksecret'");
+    expect(auditSrc).toContain("'vapidprivatekey'");
+    expect(auditSrc).toContain("'signedurl'");
+
+    // R3-009: 256-bit CSPRNG password reset tokens
+    expect(cryptoSrc).toContain('export function generateSecureResetToken');
+    expect(cryptoSrc).toContain('crypto.randomBytes(32)');
+    expect(routesSrc).toContain("generateSecureResetToken('RST')");
+
+    // R3-010: Unused @google/genai removed from runtime dependencies
+    expect(pkgSrc).not.toContain('"@google/genai"');
+
+    // R3-011: Rate limits on notifications/push + exact decimal string parsing in ledger
+    expect(routesSrc).toContain('notif-list:');
+    expect(routesSrc).toContain('notif-read-all:');
+    expect(routesSrc).toContain('notif-read:');
+    expect(routesSrc).toContain('push-vapid:');
+    expect(routesSrc).toContain('push-sub:');
+    expect(routesSrc).toContain('push-unsub:');
+    expect(ledgerSrc).toContain('decimalStringToMinorUnits(row.total)');
   });
 });

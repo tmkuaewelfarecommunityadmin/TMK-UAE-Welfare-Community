@@ -101,6 +101,10 @@ jobs:
       - name: Production dependency vulnerability audit (blocking gate)
         run: npm audit --omit=dev --audit-level=high
 
+      - name: Full dependency vulnerability audit (visibility report)
+        continue-on-error: true
+        run: npm audit --audit-level=high
+
       - name: Run unit tests (Vitest)
         run: npm run test:unit
 
@@ -152,6 +156,10 @@ jobs:
               exit 1
             fi
           done
+          if [ "${CFG_ADMIN_USER,,}" = "admin" ] || [ "${CFG_ADMIN_USER,,}" = "root" ] || [ "${CFG_ADMIN_USER,,}" = "administrator" ]; then
+            echo "SEED_ADMIN_USERNAME cannot be predictable default '${CFG_ADMIN_USER}' in dev." >&2
+            exit 1
+          fi
 
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@v2

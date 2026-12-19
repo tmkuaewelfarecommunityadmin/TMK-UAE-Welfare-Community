@@ -1,3 +1,12 @@
+function sanitizeNotificationUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return '/';
+  const trimmed = rawUrl.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('://')) {
+    return '/';
+  }
+  return trimmed;
+}
+
 self.addEventListener('push', (event) => {
   if (!event.data) return;
   let payload = {};
@@ -15,7 +24,7 @@ self.addEventListener('push', (event) => {
     tag: payload.tag || 'vwcf-alert',
     renotify: true,
     data: {
-      url: payload.url || '/',
+      url: sanitizeNotificationUrl(payload.url),
       entityType: payload.entityType || '',
       entityId: payload.entityId || '',
     },
@@ -27,7 +36,7 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const data = event.notification.data || {};
-  const targetUrl = data.url || '/';
+  const targetUrl = sanitizeNotificationUrl(data.url);
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {

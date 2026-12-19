@@ -10,6 +10,7 @@ import {
   ensureReferenceData,
   getConfiguredAdminUsername,
   getInitialOwnerEmail,
+  getInitialSuperAdminEmail,
   INITIAL_OWNER_EMAIL,
   INITIAL_SUPER_ADMIN_EMAIL,
 } from './seed.ts';
@@ -154,7 +155,14 @@ export async function provisionInitialOwner(
     }
 
     const bootstrapRoleCodes: RoleCode[] = ['admin', 'member'];
-    const isInitialSuperAdmin = normalizedEmail === INITIAL_SUPER_ADMIN_EMAIL;
+    const superAdminEmail = (
+      typeof getInitialSuperAdminEmail === 'function'
+        ? getInitialSuperAdminEmail()
+        : INITIAL_SUPER_ADMIN_EMAIL
+    )
+      .trim()
+      .toLowerCase();
+    const isInitialSuperAdmin = Boolean(superAdminEmail && normalizedEmail === superAdminEmail);
     const assignedRoleCodes: RoleCode[] = isInitialSuperAdmin
       ? ['super_admin', ...bootstrapRoleCodes]
       : bootstrapRoleCodes;
@@ -294,28 +302,6 @@ export async function authenticateGoogleCredential(
     .set({ lastLoginAt: new Date(), updatedAt: new Date() })
     .where(eq(userAccounts.id, account.id));
 
-  if (
-    canLinkVerifiedGoogleEmail(decoded) &&
-    decoded.email.trim().toLowerCase() === INITIAL_SUPER_ADMIN_EMAIL &&
-    account.memberId
-  ) {
-    const [superAdminRole] = await db
-      .select()
-      .from(roles)
-      .where(eq(roles.code, 'super_admin'))
-      .limit(1);
-    if (superAdminRole) {
-      await db
-        .insert(memberRoles)
-        .values({
-          memberId: account.memberId,
-          roleId: superAdminRole.id,
-          assignedBy: account.id,
-        })
-        .onConflictDoNothing();
-    }
-  }
-
   const member = account.memberId
     ? (await db.select().from(members).where(eq(members.id, account.memberId)).limit(1))[0]
     : undefined;
@@ -433,8 +419,7 @@ export function requireSsoForPrivileged(req: AuthedRequest, res: Response, next:
   if (!req.auth) {
     return res.status(401).json({ error: 'Unauthorized.' });
   }
-  const isSuperAdmin = req.auth.roles.includes('super_admin');
-  if (req.auth.authMethod !== 'sso' && !isSuperAdmin) {
+  if (req.auth.authMethod !== 'sso') {
     return res.status(403).json({
       error:
         'Forbidden: Approval and privileged actions require signing in with Google SSO.',

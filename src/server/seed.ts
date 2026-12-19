@@ -31,7 +31,11 @@ export function isPredictableAdminUsername(username: string): boolean {
   return PREDICTABLE_ADMIN_USERNAMES.has(username.trim().toLowerCase());
 }
 
-export const INITIAL_SUPER_ADMIN_EMAIL = 'tmkuaewelfarecommunityadmin@gmail.com';
+export function getInitialSuperAdminEmail(): string {
+  return (process.env.SEED_SUPER_ADMIN_EMAIL || '').trim().toLowerCase();
+}
+
+export const INITIAL_SUPER_ADMIN_EMAIL = getInitialSuperAdminEmail();
 export const INITIAL_OWNER_EMAIL = getInitialOwnerEmail();
 export const DEFAULT_ADMIN_USERNAME = getConfiguredAdminUsername();
 
@@ -352,11 +356,13 @@ async function ensureDefaultAdminUser(options: SeedOptions = {}): Promise<void> 
       }
     }
 
-    // Least privilege initial role assignment: admin + member only (plus super_admin exclusively for initial owner email)
+    // Least privilege initial role assignment: admin + member only (plus super_admin exclusively when SEED_SUPER_ADMIN_EMAIL matches)
+    const superAdminEmail = getInitialSuperAdminEmail();
     const isInitialSuperAdmin =
-      ownerEmail === INITIAL_SUPER_ADMIN_EMAIL ||
-      adminAccount?.recoveryEmail?.trim().toLowerCase() === INITIAL_SUPER_ADMIN_EMAIL ||
-      adminMember.email?.trim().toLowerCase() === INITIAL_SUPER_ADMIN_EMAIL;
+      Boolean(superAdminEmail) &&
+      (ownerEmail === superAdminEmail ||
+        adminAccount?.recoveryEmail?.trim().toLowerCase() === superAdminEmail ||
+        adminMember.email?.trim().toLowerCase() === superAdminEmail);
     const effectiveRoleCodes = isInitialSuperAdmin
       ? [...bootstrapRoleCodes, 'super_admin']
       : bootstrapRoleCodes;
@@ -376,6 +382,9 @@ async function ensureDefaultAdminUser(options: SeedOptions = {}): Promise<void> 
 }
 
 async function ensureExclusiveSuperAdminRole(): Promise<void> {
+  const superAdminEmail = getInitialSuperAdminEmail();
+  if (!superAdminEmail) return;
+
   const [superAdminRole] = await db
     .select()
     .from(roles)
@@ -386,7 +395,7 @@ async function ensureExclusiveSuperAdminRole(): Promise<void> {
   const [targetAccount] = await db
     .select({ id: userAccounts.id, memberId: userAccounts.memberId })
     .from(userAccounts)
-    .where(sql`LOWER(${userAccounts.recoveryEmail}) = ${INITIAL_SUPER_ADMIN_EMAIL}`)
+    .where(sql`LOWER(${userAccounts.recoveryEmail}) = ${superAdminEmail}`)
     .limit(1);
 
   let targetMemberId = targetAccount?.memberId ?? null;
@@ -394,7 +403,7 @@ async function ensureExclusiveSuperAdminRole(): Promise<void> {
     const [targetMember] = await db
       .select({ id: members.id })
       .from(members)
-      .where(sql`LOWER(${members.email}) = ${INITIAL_SUPER_ADMIN_EMAIL}`)
+      .where(sql`LOWER(${members.email}) = ${superAdminEmail}`)
       .limit(1);
     targetMemberId = targetMember?.id ?? null;
   }

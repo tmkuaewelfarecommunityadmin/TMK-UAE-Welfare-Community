@@ -20,7 +20,7 @@ import {
   validateSlideImageUrl,
   validateVoiceAttachmentPayload,
 } from '../../src/server/upload.ts';
-import { isGcsEnabled } from '../../src/server/gcs.ts';
+import { isGcsEnabled, validateGcsObjectKey } from '../../src/server/gcs.ts';
 
 const ORIGINAL_NODE_ENV = process.env.NODE_ENV;
 const ORIGINAL_APP_ENV = process.env.APP_ENV;
@@ -328,7 +328,31 @@ describe('security hardening controls', () => {
       auth: 'SampleAuthSecretBase64Url1234',
     });
 
-    // Rejects HTTP non-localhost, short keys, credentials, or malformed URLs
+    // Rejects arbitrary non-allowlisted hosts, private/metadata IPs, HTTP non-localhost, short keys, credentials, or malformed URLs
+    expect(
+      validatePushSubscriptionPayload({
+        endpoint: 'https://evil.example.org/push',
+        keys: { p256dh: 'BOr7fSamplePublicKeyBase64UrlEncodedString123456', auth: 'SampleAuthSecretBase64Url1234' },
+      })
+    ).toBeNull();
+    expect(
+      validatePushSubscriptionPayload({
+        endpoint: 'https://169.254.169.254/latest/meta-data',
+        keys: { p256dh: 'BOr7fSamplePublicKeyBase64UrlEncodedString123456', auth: 'SampleAuthSecretBase64Url1234' },
+      })
+    ).toBeNull();
+    expect(
+      validatePushSubscriptionPayload({
+        endpoint: 'https://user:pass@fcm.googleapis.com/fcm/send/sample',
+        keys: { p256dh: 'BOr7fSamplePublicKeyBase64UrlEncodedString123456', auth: 'SampleAuthSecretBase64Url1234' },
+      })
+    ).toBeNull();
+    expect(
+      validatePushSubscriptionPayload({
+        endpoint: 'https://updates.push.services.mozilla.com/wpush/v2/sample',
+        keys: { p256dh: 'BOr7fSamplePublicKeyBase64UrlEncodedString123456', auth: 'SampleAuthSecretBase64Url1234' },
+      })
+    )?.not.toBeNull();
     expect(
       validatePushSubscriptionPayload({
         endpoint: 'http://push.example.org/sub',
@@ -342,6 +366,17 @@ describe('security hardening controls', () => {
       })
     ).toBeNull();
     expect(validatePushSubscriptionPayload(null)).toBeNull();
+  });
+
+  it('validates Cloud Storage object keys against traversal and disallowed characters', () => {
+    expect(validateGcsObjectKey('assistance/2026/receipt-123.pdf')).toBe('assistance/2026/receipt-123.pdf');
+    expect(() => validateGcsObjectKey('')).toThrow(/empty/i);
+    expect(() => validateGcsObjectKey('/leading/slash.pdf')).toThrow(/disallowed/i);
+    expect(() => validateGcsObjectKey('folder\\backslash.pdf')).toThrow(/disallowed/i);
+    expect(() => validateGcsObjectKey('folder/has\0null.pdf')).toThrow(/disallowed/i);
+    expect(() => validateGcsObjectKey('../secret/key.pdf')).toThrow(/traversal/i);
+    expect(() => validateGcsObjectKey('assistance/../other/file.pdf')).toThrow(/traversal/i);
+    expect(() => validateGcsObjectKey('assistance//double.pdf')).toThrow(/empty segment/i);
   });
 
   it('enables Cloud Storage only when GCS_BUCKET_NAME is configured', () => {

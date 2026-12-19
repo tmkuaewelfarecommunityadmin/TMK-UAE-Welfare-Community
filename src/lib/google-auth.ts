@@ -3,10 +3,10 @@ import { OAuth2Client } from 'google-auth-library';
 export const GOOGLE_CLIENT_ID = (
   process.env.GOOGLE_CLIENT_ID ||
   process.env.VITE_GOOGLE_CLIENT_ID ||
-  '187598253016-r6fd7vkljnh9k3564ia26h60lbf31bq3.apps.googleusercontent.com'
+  ''
 ).trim();
 
-const oauthClient = new OAuth2Client(GOOGLE_CLIENT_ID);
+const oauthClient = new OAuth2Client(GOOGLE_CLIENT_ID || undefined);
 
 export interface VerifiedGoogleIdentity {
   sub: string;

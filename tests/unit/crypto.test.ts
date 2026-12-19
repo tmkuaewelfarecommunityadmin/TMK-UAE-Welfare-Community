@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import {
   checkRateLimit,
   generateRandomToken,
+  generateSecureResetToken,
   getSessionSecret,
   hashPassword,
   SESSION_ALG,
@@ -31,6 +32,9 @@ describe('crypto utilities', () => {
     const token = generateRandomToken('TRK');
     expect(token).toMatch(/^TRK-[A-F0-9]{24}$/);
     expect(generateRandomToken()).toMatch(/^[A-F0-9]{24}$/);
+    const resetToken = generateSecureResetToken('RST');
+    expect(resetToken).toMatch(/^RST-[A-F0-9]{64}$/);
+    expect(generateSecureResetToken('')).toMatch(/^[A-F0-9]{64}$/);
   });
 
   it('signs and verifies session tokens with explicit alg/iss/aud/jti and rejects tampered or mismatched claims', () => {

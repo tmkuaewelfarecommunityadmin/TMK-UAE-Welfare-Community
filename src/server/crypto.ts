@@ -81,6 +81,11 @@ export function generateRandomToken(prefix = ''): string {
   return prefix ? `${prefix}-${random}` : random;
 }
 
+export function generateSecureResetToken(prefix = 'RST'): string {
+  const random = crypto.randomBytes(32).toString('hex').toUpperCase();
+  return prefix ? `${prefix}-${random}` : random;
+}
+
 export interface SessionTokenPayload {
   alg: typeof SESSION_ALG;
   iss: string;

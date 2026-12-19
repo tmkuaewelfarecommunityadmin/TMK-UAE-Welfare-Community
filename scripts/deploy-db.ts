@@ -7,11 +7,11 @@ import { Pool } from 'pg';
 import { db, pool } from '../src/db/index.ts';
 import { memberRoles, members, roles, userAccounts } from '../src/db/schema.ts';
 import {
-  INITIAL_SUPER_ADMIN_EMAIL,
   SYSTEM_ROLES,
   ensureReferenceData,
   getConfiguredAdminUsername,
   getInitialOwnerEmail,
+  getInitialSuperAdminEmail,
   isPredictableAdminUsername,
 } from '../src/server/seed.ts';
 
@@ -111,6 +111,22 @@ async function grantRuntimePrivileges(): Promise<void> {
     await adminPool.query(
       `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ${quotedUser}`
     );
+    // Enforce immutability for append-only audit & ledger tables while allowing reversal status updates on fund_transactions
+    await adminPool.query(`
+      DO $$
+      BEGIN
+        IF to_regclass('public.audit_logs') IS NOT NULL THEN
+          EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.audit_logs FROM %I', '${sqlUser.replace(/'/g, "''")}');
+        END IF;
+        IF to_regclass('public.ledger_entries') IS NOT NULL THEN
+          EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.ledger_entries FROM %I', '${sqlUser.replace(/'/g, "''")}');
+        END IF;
+        IF to_regclass('public.fund_transactions') IS NOT NULL THEN
+          EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.fund_transactions FROM %I', '${sqlUser.replace(/'/g, "''")}');
+          EXECUTE format('GRANT UPDATE (status) ON TABLE public.fund_transactions TO %I', '${sqlUser.replace(/'/g, "''")}');
+        END IF;
+      END $$;
+    `);
   } finally {
     await adminPool.end();
   }
@@ -179,10 +195,12 @@ async function verifyDefaultAdmin(): Promise<void> {
 
   const assignedCodes = assignedRows.map((r) => r.code).sort();
   const requiredBootstrapRoles = ['admin', 'member'];
+  const superAdminEmail = getInitialSuperAdminEmail();
   if (
-    ownerEmail === INITIAL_SUPER_ADMIN_EMAIL ||
-    account.recoveryEmail?.trim().toLowerCase() === INITIAL_SUPER_ADMIN_EMAIL ||
-    member.email?.trim().toLowerCase() === INITIAL_SUPER_ADMIN_EMAIL
+    superAdminEmail &&
+    (ownerEmail === superAdminEmail ||
+      account.recoveryEmail?.trim().toLowerCase() === superAdminEmail ||
+      member.email?.trim().toLowerCase() === superAdminEmail)
   ) {
     requiredBootstrapRoles.push('super_admin');
   }

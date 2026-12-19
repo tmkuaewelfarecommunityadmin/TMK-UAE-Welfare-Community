@@ -59,6 +59,31 @@ describe('security audit, redaction, FX precision, and approval rules', () => {
       fileDataBase64: '[REDACTED]',
     });
     expect(redactAuditPayload(['array-root'])).toBeNull();
+    expect(
+      redactAuditPayload({
+        SignedURL: 'https://storage.googleapis.com/secret',
+        resetLink: 'https://example.com/reset?t=1',
+        WEBHOOKSECRET: 'whsec_123',
+        apiKey: 'ak_123',
+        PrivateKey: '-----BEGIN PRIVATE KEY-----',
+        vapidPrivateKey: 'vapid-priv',
+        p256dh: 'push-pub',
+        auth: 'push-auth',
+        recoveryEmail: 'user@example.com',
+        nested: { safeLabel: 'ok', PASSWORD: 'secret' },
+      })
+    ).toEqual({
+      SignedURL: '[REDACTED]',
+      resetLink: '[REDACTED]',
+      WEBHOOKSECRET: '[REDACTED]',
+      apiKey: '[REDACTED]',
+      PrivateKey: '[REDACTED]',
+      vapidPrivateKey: '[REDACTED]',
+      p256dh: '[REDACTED]',
+      auth: '[REDACTED]',
+      recoveryEmail: '[REDACTED]',
+      nested: { safeLabel: 'ok', PASSWORD: '[REDACTED]' },
+    });
   });
 
   it('requires verified Google email claims before account matching (AUTH-006)', () => {
