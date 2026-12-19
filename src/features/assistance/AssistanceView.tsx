@@ -47,6 +47,13 @@ interface AssistanceReason {
   status: 'active' | 'inactive';
 }
 
+interface StreetOption {
+  id: string;
+  nameEn: string;
+  nameTa: string;
+  status?: string;
+}
+
 interface AssistanceItem {
   id: string;
   requestNumber: string;
@@ -210,6 +217,7 @@ export const AssistanceView: React.FC<{
   const [requests, setRequests] = useState<AssistanceItem[]>([]);
   const [activeReasons, setActiveReasons] = useState<AssistanceReason[]>([]);
   const [adminReasons, setAdminReasons] = useState<AssistanceReason[]>([]);
+  const [streetOptions, setStreetOptions] = useState<StreetOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -248,6 +256,7 @@ export const AssistanceView: React.FC<{
   const [showCreate, setShowCreate] = useState(false);
   const [benName, setBenName] = useState('');
   const [familyNameEn, setFamilyNameEn] = useState('');
+  const [streetMode, setStreetMode] = useState<'select' | 'other'>('select');
   const [streetEn, setStreetEn] = useState('');
   const [amount, setAmount] = useState('');
   const [currency, setCurrency] = useState<'INR' | 'AED'>('INR');
@@ -278,6 +287,7 @@ export const AssistanceView: React.FC<{
   const [editTarget, setEditTarget] = useState<AssistanceItem | null>(null);
   const [editBen, setEditBen] = useState('');
   const [editFamilyEn, setEditFamilyEn] = useState('');
+  const [editStreetMode, setEditStreetMode] = useState<'select' | 'other'>('select');
   const [editStreetEn, setEditStreetEn] = useState('');
   const [editReqName, setEditReqName] = useState('');
   const [editReqPhone, setEditReqPhone] = useState('');
@@ -360,10 +370,14 @@ export const AssistanceView: React.FC<{
 
   const loadReasons = useCallback(async () => {
     try {
-      const pubRes = await apiFetch<{ reasons: AssistanceReason[] }>('/api/public/assistance-reasons', {
-        skipAuth: true,
-      });
+      const [pubRes, streetRes] = await Promise.all([
+        apiFetch<{ reasons: AssistanceReason[] }>('/api/public/assistance-reasons', {
+          skipAuth: true,
+        }),
+        apiFetch<{ streets: StreetOption[] }>('/api/streets').catch(() => ({ streets: [] })),
+      ]);
       setActiveReasons(pubRes.reasons || []);
+      setStreetOptions(streetRes.streets || []);
       if (isAdmin) {
         const adminRes = await apiFetch<{ reasons: AssistanceReason[] }>('/api/assistance-reasons');
         setAdminReasons(adminRes.reasons || []);
@@ -485,6 +499,7 @@ export const AssistanceView: React.FC<{
       setShowCreate(false);
       setBenName('');
       setFamilyNameEn('');
+      setStreetMode('select');
       setStreetEn('');
       setAmount('');
       setRequestType('normal');
@@ -850,7 +865,12 @@ export const AssistanceView: React.FC<{
     setEditTarget(item);
     setEditBen(item.beneficiaryNameEn || item.beneficiaryNameTa || '');
     setEditFamilyEn(item.familyNameEn || '');
-    setEditStreetEn(item.streetEn || '');
+    const currentStreet = (item.streetEn || '').trim();
+    const matchesKnownStreet =
+      currentStreet.length > 0 &&
+      streetOptions.some((s) => s.nameEn.toLowerCase() === currentStreet.toLowerCase());
+    setEditStreetMode(currentStreet && !matchesKnownStreet ? 'other' : 'select');
+    setEditStreetEn(currentStreet);
     setEditReqName(item.publicRequesterName || '');
     setEditReqPhone(item.publicRequesterPhone || '');
     setEditAmount(item.requestedAmount || '');
@@ -1273,7 +1293,7 @@ export const AssistanceView: React.FC<{
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Family / Street
+                Family Name
               </label>
               <input
                 type="text"
@@ -1282,6 +1302,50 @@ export const AssistanceView: React.FC<{
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
               />
             </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                {t.streetLabel}
+              </label>
+              <select
+                data-testid="assistance-street-select"
+                value={streetMode === 'other' ? '__other__' : streetEn}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === '__other__') {
+                    setStreetMode('other');
+                    setStreetEn('');
+                  } else {
+                    setStreetMode('select');
+                    setStreetEn(val);
+                  }
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              >
+                <option value="">{t.selectStreet}</option>
+                {streetOptions.map((s) => (
+                  <option key={s.id} value={s.nameEn}>
+                    {lang === 'ta' ? `${s.nameTa} (${s.nameEn})` : `${s.nameEn} (${s.nameTa})`}
+                  </option>
+                ))}
+                <option value="__other__">{t.otherOption}</option>
+              </select>
+            </div>
+            {streetMode === 'other' && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {t.otherOption} ({t.streetLabel})
+                </label>
+                <input
+                  type="text"
+                  data-testid="assistance-street-other-input"
+                  maxLength={120}
+                  value={streetEn}
+                  onChange={(e) => setStreetEn(e.target.value)}
+                  placeholder={lang === 'ta' ? 'தெரு / பகுதி பெயர்' : 'Enter street / area'}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+            )}
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                 {t.amount} *
@@ -1437,10 +1501,7 @@ export const AssistanceView: React.FC<{
             const supportingAttachments = item.attachments.filter(
               (att) => !att.mimeType?.startsWith('audio/') && att.entityType !== 'assistance_payout'
             );
-            const voteVoiceNotes = (item.round?.votes || []).filter((v) =>
-              Boolean(v.voiceAttachmentId)
-            );
-            const totalRecordingsCount = requestVoiceAttachments.length + voteVoiceNotes.length;
+            const requestRecordingsCount = requestVoiceAttachments.length;
             const recordingsExpanded = Boolean(expandedRecordingsById[item.id]);
             const canDeleteOnCard = item.status !== 'paid' && item.status !== 'cancelled';
 
@@ -1541,9 +1602,9 @@ export const AssistanceView: React.FC<{
                       </div>
                     )}
 
-                    {/* More Recordings button & expandable recordings panel immediately below attachment */}
-                    {totalRecordingsCount > 0 && (
-                      <div className="mt-3 space-y-2.5">
+                    {/* Voice Explanation for the Request toggle button immediately below attachment */}
+                    {requestRecordingsCount > 0 && (
+                      <div className="mt-3">
                         <button
                           type="button"
                           data-testid="more-recordings-btn"
@@ -1560,7 +1621,7 @@ export const AssistanceView: React.FC<{
                           <span>
                             {recordingsExpanded
                               ? t.hideRecordingsLabel
-                              : `${t.moreRecordingsLabel} (${totalRecordingsCount})`}
+                              : `${t.moreRecordingsLabel} (${requestRecordingsCount})`}
                           </span>
                           {recordingsExpanded ? (
                             <ChevronUp className="h-3.5 w-3.5" />
@@ -1568,125 +1629,6 @@ export const AssistanceView: React.FC<{
                             <ChevronDown className="h-3.5 w-3.5" />
                           )}
                         </button>
-
-                        {/* All recordings section immediately below More Recordings button with expand/collapse */}
-                        {recordingsExpanded && totalRecordingsCount > 0 && (
-                          <div
-                            data-testid="lazy-recordings-panel"
-                            className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 dark:border-slate-800 dark:bg-slate-950/60"
-                          >
-                            {requestVoiceAttachments.map((att) => (
-                              <div
-                                key={att.id}
-                                data-testid={`voice-row-${att.id}`}
-                                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900"
-                              >
-                                <div className="min-w-0 flex-1 space-y-1">
-                                  <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                                    {t.requestVoiceNoteLabel} · {att.fileName}
-                                  </div>
-                                  <VoiceNotePlayer
-                                    attachmentId={att.id}
-                                    fileName={att.fileName}
-                                    label={t.voiceNoteAttached}
-                                  />
-                                </div>
-                                {att.canDelete && canDeleteOnCard && (
-                                  <div className="flex items-center gap-1.5">
-                                    {confirmDeleteVoiceId === att.id ? (
-                                      <>
-                                        <button
-                                          type="button"
-                                          data-testid={`confirm-delete-voice-${att.id}`}
-                                          disabled={deletingVoiceId === att.id}
-                                          onClick={() => void handleDeleteVoiceAttachment(att.id)}
-                                          className="inline-flex min-h-[32px] items-center gap-1 rounded-md bg-red-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-800 disabled:opacity-60"
-                                        >
-                                          {deletingVoiceId === att.id ? t.loading : t.deleteLabel}
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => setConfirmDeleteVoiceId(null)}
-                                          className="inline-flex min-h-[32px] items-center rounded-md border border-slate-300 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
-                                        >
-                                          {t.cancel}
-                                        </button>
-                                      </>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        data-testid={`delete-voice-btn-${att.id}`}
-                                        onClick={() => setConfirmDeleteVoiceId(att.id)}
-                                        className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-red-200 px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
-                                      >
-                                        <Trash2 className="h-3.5 w-3.5" />
-                                        <span>{t.deleteVoiceRecording}</span>
-                                      </button>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                            ))}
-
-                            {voteVoiceNotes.map((v) => {
-                              const attId = v.voiceAttachmentId!;
-                              const voterName =
-                                lang === 'ta' && v.memberNameTa ? v.memberNameTa : v.memberNameEn;
-                              return (
-                                <div
-                                  key={`vote-voice-${attId}`}
-                                  data-testid={`voice-row-${attId}`}
-                                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900"
-                                >
-                                  <div className="min-w-0 flex-1 space-y-1">
-                                    <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                                      {voterName} · {v.voiceFileName || t.voiceNoteAttached}
-                                    </div>
-                                    <VoiceNotePlayer
-                                      attachmentId={attId}
-                                      fileName={v.voiceFileName}
-                                      label={t.voiceNoteAttached}
-                                    />
-                                  </div>
-                                  {v.canDeleteVoice && canDeleteOnCard && (
-                                    <div className="flex items-center gap-1.5">
-                                      {confirmDeleteVoiceId === attId ? (
-                                        <>
-                                          <button
-                                            type="button"
-                                            data-testid={`confirm-delete-voice-${attId}`}
-                                            disabled={deletingVoiceId === attId}
-                                            onClick={() => void handleDeleteVoiceAttachment(attId)}
-                                            className="inline-flex min-h-[32px] items-center gap-1 rounded-md bg-red-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-800 disabled:opacity-60"
-                                          >
-                                            {deletingVoiceId === attId ? t.loading : t.deleteLabel}
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => setConfirmDeleteVoiceId(null)}
-                                            className="inline-flex min-h-[32px] items-center rounded-md border border-slate-300 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
-                                          >
-                                            {t.cancel}
-                                          </button>
-                                        </>
-                                      ) : (
-                                        <button
-                                          type="button"
-                                          data-testid={`delete-voice-btn-${attId}`}
-                                          onClick={() => setConfirmDeleteVoiceId(attId)}
-                                          className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-red-200 px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
-                                        >
-                                          <Trash2 className="h-3.5 w-3.5" />
-                                          <span>{t.deleteVoiceRecording}</span>
-                                        </button>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
                       </div>
                     )}
                   </div>
@@ -1700,6 +1642,67 @@ export const AssistanceView: React.FC<{
                     </div>
                   </div>
                 </div>
+
+                {/* Full-width expanded Voice Explanation panel (request recordings only) */}
+                {recordingsExpanded && requestRecordingsCount > 0 && (
+                  <div
+                    data-testid="lazy-recordings-panel"
+                    className="mt-3 w-full space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 dark:border-slate-800 dark:bg-slate-950/60"
+                  >
+                    {requestVoiceAttachments.map((att) => (
+                      <div
+                        key={att.id}
+                        data-testid={`voice-row-${att.id}`}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                            {t.requestVoiceNoteLabel} · {att.fileName}
+                          </div>
+                          <VoiceNotePlayer
+                            attachmentId={att.id}
+                            fileName={att.fileName}
+                            label={t.voiceNoteAttached}
+                          />
+                        </div>
+                        {att.canDelete && canDeleteOnCard && (
+                          <div className="flex items-center gap-1.5">
+                            {confirmDeleteVoiceId === att.id ? (
+                              <>
+                                <button
+                                  type="button"
+                                  data-testid={`confirm-delete-voice-${att.id}`}
+                                  disabled={deletingVoiceId === att.id}
+                                  onClick={() => void handleDeleteVoiceAttachment(att.id)}
+                                  className="inline-flex min-h-[32px] items-center gap-1 rounded-md bg-red-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-800 disabled:opacity-60"
+                                >
+                                  {deletingVoiceId === att.id ? t.loading : t.deleteLabel}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteVoiceId(null)}
+                                  className="inline-flex min-h-[32px] items-center rounded-md border border-slate-300 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                                >
+                                  {t.cancel}
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                data-testid={`delete-voice-btn-${att.id}`}
+                                onClick={() => setConfirmDeleteVoiceId(att.id)}
+                                className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-red-200 px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                <span>{t.deleteVoiceRecording}</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {/* Treasurer: Execute Payout Action */}
                 {item.status === 'approved' && canExecutePayout && (
@@ -1934,90 +1937,6 @@ export const AssistanceView: React.FC<{
                                 </div>
                               </div>
                             </div>
-
-                            {/* Votes summary rows */}
-                            {round.votes.length === 0 ? (
-                              <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
-                                {t.noCommitteeVotesYet}
-                              </p>
-                            ) : (
-                              <div className="mt-3 divide-y divide-slate-200/70 border-t border-slate-200/80 pt-2 dark:divide-slate-800 dark:border-slate-800">
-                                {round.votes.map((v) => {
-                                  const isApproved = v.decision === 'approved';
-                                  const displayName =
-                                    lang === 'ta' && v.memberNameTa
-                                      ? v.memberNameTa
-                                      : v.memberNameEn;
-                                  return (
-                                    <div
-                                      key={v.id}
-                                      data-testid={`whatsapp-vote-${v.id}`}
-                                      onClick={() => setPollDetailsItem(item)}
-                                      className="flex cursor-pointer items-start gap-2.5 rounded-md px-1 py-2 text-xs transition hover:bg-white/80 dark:hover:bg-slate-900/60"
-                                    >
-                                      {v.memberAvatarUrl ? (
-                                        <img
-                                          src={v.memberAvatarUrl}
-                                          alt={displayName}
-                                          referrerPolicy="no-referrer"
-                                          className="mt-0.5 h-6 w-6 shrink-0 rounded-full object-cover"
-                                        />
-                                      ) : (
-                                        <span
-                                          aria-hidden="true"
-                                          className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[9px] font-bold text-white ${
-                                            isApproved ? 'bg-emerald-800' : 'bg-rose-700'
-                                          }`}
-                                        >
-                                          {getVoterInitials(displayName)}
-                                        </span>
-                                      )}
-                                      <div className="min-w-0 flex-1">
-                                        <div className="flex flex-wrap items-center justify-between gap-2">
-                                          <div className="flex flex-wrap items-center gap-1.5">
-                                            <span className="font-semibold text-slate-900 dark:text-white">
-                                              {displayName}
-                                            </span>
-                                            <span
-                                              className={`inline-flex items-center gap-0.5 font-semibold ${
-                                                isApproved
-                                                  ? 'text-[#008069] dark:text-emerald-400'
-                                                  : 'text-rose-700 dark:text-rose-400'
-                                              }`}
-                                            >
-                                              {isApproved ? (
-                                                <CheckCheck className="h-3.5 w-3.5" />
-                                              ) : (
-                                                <XCircle className="h-3.5 w-3.5" />
-                                              )}
-                                              <span>
-                                                {isApproved
-                                                  ? t.approvedVotesLabel
-                                                  : t.rejectedVotesLabel}
-                                              </span>
-                                            </span>
-                                          </div>
-                                          <span className="font-mono text-[10px] tabular-nums text-slate-400">
-                                            {new Date(v.decidedAt).toLocaleString()}
-                                          </span>
-                                        </div>
-                                        {v.comments && (
-                                          <p className="mt-0.5 whitespace-pre-wrap text-xs text-slate-700 dark:text-slate-300">
-                                            {v.comments}
-                                          </p>
-                                        )}
-                                        {v.voiceAttachmentId && (
-                                          <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-emerald-800 dark:text-emerald-400">
-                                            <Mic className="h-3 w-3" />
-                                            <span>{v.voiceFileName || t.voiceNoteAttached}</span>
-                                          </div>
-                                        )}
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            )}
                           </div>
 
                           <button
@@ -2453,14 +2372,40 @@ export const AssistanceView: React.FC<{
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  {t.streetLocation}
+                  {t.streetLabel}
                 </label>
-                <input
-                  type="text"
-                  value={editStreetEn}
-                  onChange={(e) => setEditStreetEn(e.target.value)}
+                <select
+                  value={editStreetMode === 'other' ? '__other__' : editStreetEn}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === '__other__') {
+                      setEditStreetMode('other');
+                      setEditStreetEn('');
+                    } else {
+                      setEditStreetMode('select');
+                      setEditStreetEn(val);
+                    }
+                  }}
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
-                />
+                >
+                  <option value="">{t.selectStreet}</option>
+                  {streetOptions.map((s) => (
+                    <option key={s.id} value={s.nameEn}>
+                      {lang === 'ta' ? `${s.nameTa} (${s.nameEn})` : `${s.nameEn} (${s.nameTa})`}
+                    </option>
+                  ))}
+                  <option value="__other__">{t.otherOption}</option>
+                </select>
+                {editStreetMode === 'other' && (
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={editStreetEn}
+                    onChange={(e) => setEditStreetEn(e.target.value)}
+                    placeholder={lang === 'ta' ? 'தெரு / பகுதி பெயர்' : 'Enter street / area'}
+                    className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  />
+                )}
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -2760,19 +2705,65 @@ export const AssistanceView: React.FC<{
                                       {v.comments}
                                     </p>
                                   )}
-                                  {v.voiceAttachmentId && (
-                                    <div className="space-y-1.5 pt-0.5">
-                                      <div className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-800 dark:text-emerald-400">
-                                        <Mic className="h-3 w-3" />
-                                        <span>{v.voiceFileName || t.voiceNoteAttached}</span>
+                                  {v.voiceAttachmentId && (() => {
+                                    const attId = v.voiceAttachmentId;
+                                    const canDeleteOnCard =
+                                      activePollItem.status !== 'paid' &&
+                                      activePollItem.status !== 'cancelled';
+                                    return (
+                                      <div className="space-y-1.5 pt-0.5">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <div className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-800 dark:text-emerald-400">
+                                            <Mic className="h-3 w-3" />
+                                            <span>{v.voiceFileName || t.voiceNoteAttached}</span>
+                                          </div>
+                                          {v.canDeleteVoice && canDeleteOnCard && (
+                                            <div className="flex items-center gap-1.5">
+                                              {confirmDeleteVoiceId === attId ? (
+                                                <>
+                                                  <button
+                                                    type="button"
+                                                    data-testid={`confirm-delete-voice-${attId}`}
+                                                    disabled={deletingVoiceId === attId}
+                                                    onClick={() =>
+                                                      void handleDeleteVoiceAttachment(attId)
+                                                    }
+                                                    className="inline-flex min-h-[28px] items-center gap-1 rounded-md bg-red-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-800 disabled:opacity-60"
+                                                  >
+                                                    {deletingVoiceId === attId
+                                                      ? t.loading
+                                                      : t.deleteLabel}
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setConfirmDeleteVoiceId(null)}
+                                                    className="inline-flex min-h-[28px] items-center rounded-md border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                                                  >
+                                                    {t.cancel}
+                                                  </button>
+                                                </>
+                                              ) : (
+                                                <button
+                                                  type="button"
+                                                  data-testid={`delete-voice-btn-${attId}`}
+                                                  onClick={() => setConfirmDeleteVoiceId(attId)}
+                                                  className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-red-200 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
+                                                >
+                                                  <Trash2 className="h-3 w-3" />
+                                                  <span>{t.deleteVoiceRecording}</span>
+                                                </button>
+                                              )}
+                                            </div>
+                                          )}
+                                        </div>
+                                        <VoiceNotePlayer
+                                          attachmentId={attId}
+                                          fileName={v.voiceFileName}
+                                          label={t.voiceNoteAttached}
+                                        />
                                       </div>
-                                      <VoiceNotePlayer
-                                        attachmentId={v.voiceAttachmentId}
-                                        fileName={v.voiceFileName}
-                                        label={t.voiceNoteAttached}
-                                      />
-                                    </div>
-                                  )}
+                                    );
+                                  })()}
                                 </div>
                               </div>
                             );

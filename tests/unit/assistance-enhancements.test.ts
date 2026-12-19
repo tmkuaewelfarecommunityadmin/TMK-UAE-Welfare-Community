@@ -75,14 +75,16 @@ describe('Assistance Governance, Search, WhatsApp Votes, Payout Proof & Public T
     expect(assistanceViewSrc).toContain('assistance-pagination-next');
   });
 
-  it('renders WhatsApp-style approved/rejected votes and lazy-loads recordings only on More click', () => {
+  it('renders WhatsApp-style approved/rejected votes and lazy-loads request voice explanations only on click', () => {
     const assistanceViewSrc = readRepoFile('src/features/assistance/AssistanceView.tsx');
+    const translationsSrc = readRepoFile('src/shared/i18n/translations.ts');
 
     expect(assistanceViewSrc).toContain('whatsapp-votes-section');
-    expect(assistanceViewSrc).toContain('whatsapp-vote-${v.id}');
+    expect(assistanceViewSrc).not.toContain('whatsapp-vote-${v.id}');
     expect(assistanceViewSrc).toContain('more-recordings-btn');
     expect(assistanceViewSrc).toContain('lazy-recordings-panel');
-    expect(assistanceViewSrc).toContain('{recordingsExpanded && totalRecordingsCount > 0 && (');
+    expect(assistanceViewSrc).toContain('{recordingsExpanded && requestRecordingsCount > 0 && (');
+    expect(translationsSrc).toContain("moreRecordingsLabel: 'Voice Explanation for the Request'");
   });
 
   it('restricts voice recording deletion strictly to the user who added the recording and blocks paid requests', () => {
@@ -113,7 +115,7 @@ describe('Assistance Governance, Search, WhatsApp Votes, Payout Proof & Public T
     // 1. Simplified poll wrapper without redundant request/amount header, plus VoiceNotePlayer in modal
     expect(assistanceViewSrc).not.toContain('{t.pollSelectOneHint}');
     expect(assistanceViewSrc).toContain('whatsapp-poll-details-modal');
-    expect(assistanceViewSrc).toContain('attachmentId={v.voiceAttachmentId}');
+    expect(assistanceViewSrc).toContain('attachmentId={attId}');
 
     // 2. Committee members can update cast votes while pending_approval
     expect(routesSrc).toContain("action: existingVote ? 'assistance_vote_updated'");
@@ -127,8 +129,18 @@ describe('Assistance Governance, Search, WhatsApp Votes, Payout Proof & Public T
     expect(authPortalSrc).not.toContain('t.beneficiaryNameTa');
     expect(assistanceViewSrc).not.toContain('t.beneficiaryNameTa');
 
-    // 4. Funds chart integrated on Dashboard
+    // 4. Funds chart integrated on Dashboard plotting Amount in Hand time series (INR default)
+    expect(routesSrc).toContain('amountInHandSeries');
+    expect(routesSrc).toContain("'/public/streets'");
     expect(fundsChartSrc).toContain('data-testid="funds-overview-chart"');
+    expect(fundsChartSrc).toContain("useState<FundsCurrency>('INR')");
+    expect(fundsChartSrc).toContain('funds-currency-');
     expect(dashboardViewSrc).toContain('<FundsChart');
+
+    // 5. Street dropdown with Others option on internal and public assistance request forms
+    expect(assistanceViewSrc).toContain('assistance-street-select');
+    expect(assistanceViewSrc).toContain('assistance-street-other-input');
+    expect(authPortalSrc).toContain('public-street-select');
+    expect(authPortalSrc).toContain('public-street-other-input');
   });
 });

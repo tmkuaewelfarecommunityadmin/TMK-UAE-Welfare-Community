@@ -1638,6 +1638,28 @@ export function createApiRouter(): express.Router {
     }
   });
 
+  router.get('/public/streets', async (req, res) => {
+    try {
+      const ip = getClientIp(req);
+      if (!(await checkDistributedRateLimit(`public-streets:${ip}`, 60, 60_000))) {
+        return res.status(429).json({ error: 'Too many requests. Please try again shortly.' });
+      }
+      const rows = await db
+        .select({
+          id: streets.id,
+          nameEn: streets.nameEn,
+          nameTa: streets.nameTa,
+        })
+        .from(streets)
+        .where(eq(streets.status, 'active'))
+        .orderBy(asc(streets.nameEn));
+      return res.json({ streets: rows });
+    } catch (error) {
+      console.error('Fetch public streets error:', error);
+      return res.status(500).json({ error: 'Failed to load streets.' });
+    }
+  });
+
   router.post('/public/assistance', async (req, res) => {
     try {
       const ip = getClientIp(req);
@@ -2216,6 +2238,173 @@ export function createApiRouter(): express.Router {
         ['super_admin', 'admin', 'treasurer', 'auditor'].includes(r)
       );
 
+      // Running Amount in Hand time series (INR & AED aggregate asset balances only; no account breakdown)
+      const assetDailyRows = await db
+        .select({
+          txnDate: fundTransactions.transactionDate,
+          currencyCode: fundAccounts.currencyCode,
+          netDelta: sql<string>`COALESCE(SUM(CASE WHEN ${ledgerEntries.side} = 'debit' THEN ${ledgerEntries.transactionAmount} ELSE -${ledgerEntries.transactionAmount} END), 0)`,
+        })
+        .from(ledgerEntries)
+        .innerJoin(fundTransactions, eq(ledgerEntries.fundTransactionId, fundTransactions.id))
+        .innerJoin(fundAccounts, eq(ledgerEntries.fundAccountId, fundAccounts.id))
+        .where(eq(fundAccounts.accountType, 'asset'))
+        .groupBy(fundTransactions.transactionDate, fundAccounts.currencyCode)
+        .orderBy(asc(fundTransactions.transactionDate));
+
+      const dailyDeltas: Array<{ date: string; inrMinor: number; aedMinor: number }> = [];
+      const dailyDeltaMap = new Map<string, { inrMinor: number; aedMinor: number }>();
+      for (const row of assetDailyRows) {
+        const dStr = String(row.txnDate).slice(0, 10);
+        const cur = dailyDeltaMap.get(dStr) || { inrMinor: 0, aedMinor: 0 };
+        const minor = Math.round(Number(row.netDelta || 0) * 100);
+        if (row.currencyCode === 'INR') cur.inrMinor += minor;
+        if (row.currencyCode === 'AED') cur.aedMinor += minor;
+        dailyDeltaMap.set(dStr, cur);
+      }
+      for (const [date, val] of Array.from(dailyDeltaMap.entries()).sort((a, b) =>
+        a[0].localeCompare(b[0])
+      )) {
+        dailyDeltas.push({ date, inrMinor: val.inrMinor, aedMinor: val.aedMinor });
+      }
+
+      const monthNamesShort = [
+        'Jan',
+        'Feb',
+        'Mar',
+        'Apr',
+        'May',
+        'Jun',
+        'Jul',
+        'Aug',
+        'Sep',
+        'Oct',
+        'Nov',
+        'Dec',
+      ];
+      const amountInHandSeries: Array<{
+        periodKey: string;
+        label: string;
+        inrAmountInHand: number;
+        aedAmountInHand: number;
+      }> = [];
+
+      if (period === 'monthly') {
+        const [yNum, mNum] = month.split('-').map(Number);
+        const lastDay = new Date(Date.UTC(yNum, mNum, 0)).getUTCDate();
+        const startDateStr = `${month}-01`;
+        let runningInr = 0;
+        let runningAed = 0;
+        for (const d of dailyDeltas) {
+          if (d.date < startDateStr) {
+            runningInr += d.inrMinor;
+            runningAed += d.aedMinor;
+          }
+        }
+        for (let day = 1; day <= lastDay; day++) {
+          const dKey = `${month}-${String(day).padStart(2, '0')}`;
+          const delta = dailyDeltaMap.get(dKey);
+          if (delta) {
+            runningInr += delta.inrMinor;
+            runningAed += delta.aedMinor;
+          }
+          amountInHandSeries.push({
+            periodKey: dKey,
+            label: String(day).padStart(2, '0'),
+            inrAmountInHand: Number((runningInr / 100).toFixed(2)),
+            aedAmountInHand: Number((runningAed / 100).toFixed(2)),
+          });
+        }
+      } else if (period === 'yearly') {
+        const startDateStr = `${year}-01-01`;
+        let runningInr = 0;
+        let runningAed = 0;
+        for (const d of dailyDeltas) {
+          if (d.date < startDateStr) {
+            runningInr += d.inrMinor;
+            runningAed += d.aedMinor;
+          }
+        }
+        for (let m = 1; m <= 12; m++) {
+          const mKey = `${year}-${String(m).padStart(2, '0')}`;
+          for (const d of dailyDeltas) {
+            if (d.date.startsWith(mKey)) {
+              runningInr += d.inrMinor;
+              runningAed += d.aedMinor;
+            }
+          }
+          amountInHandSeries.push({
+            periodKey: mKey,
+            label: monthNamesShort[m - 1],
+            inrAmountInHand: Number((runningInr / 100).toFixed(2)),
+            aedAmountInHand: Number((runningAed / 100).toFixed(2)),
+          });
+        }
+      } else {
+        // all_time: group by month (or by year when spanning > 24 months)
+        const currentYear = Number(nowIso.slice(0, 4));
+        const currentMonthIdx = Number(nowIso.slice(5, 7)) - 1;
+        const defaultStartDate = new Date(Date.UTC(currentYear, currentMonthIdx - 5, 1));
+        let startYm = `${defaultStartDate.getUTCFullYear()}-${String(defaultStartDate.getUTCMonth() + 1).padStart(2, '0')}`;
+        let endYm = nowIso.slice(0, 7);
+
+        if (dailyDeltas.length > 0) {
+          const firstTxnYm = dailyDeltas[0].date.slice(0, 7);
+          const lastTxnYm = dailyDeltas[dailyDeltas.length - 1].date.slice(0, 7);
+          if (firstTxnYm < startYm) startYm = firstTxnYm;
+          if (lastTxnYm > endYm) endYm = lastTxnYm;
+        }
+
+        const [sy, sm] = startYm.split('-').map(Number);
+        const [ey, em] = endYm.split('-').map(Number);
+        const totalMonths = (ey - sy) * 12 + (em - sm) + 1;
+
+        if (totalMonths > 24) {
+          let runningInr = 0;
+          let runningAed = 0;
+          for (let y = sy; y <= ey; y++) {
+            const yStr = String(y);
+            for (const d of dailyDeltas) {
+              if (d.date.startsWith(`${yStr}-`)) {
+                runningInr += d.inrMinor;
+                runningAed += d.aedMinor;
+              }
+            }
+            amountInHandSeries.push({
+              periodKey: yStr,
+              label: yStr,
+              inrAmountInHand: Number((runningInr / 100).toFixed(2)),
+              aedAmountInHand: Number((runningAed / 100).toFixed(2)),
+            });
+          }
+        } else {
+          let runningInr = 0;
+          let runningAed = 0;
+          let cursorY = sy;
+          let cursorM = sm;
+          while (cursorY < ey || (cursorY === ey && cursorM <= em)) {
+            const mKey = `${cursorY}-${String(cursorM).padStart(2, '0')}`;
+            for (const d of dailyDeltas) {
+              if (d.date.startsWith(`${mKey}-`)) {
+                runningInr += d.inrMinor;
+                runningAed += d.aedMinor;
+              }
+            }
+            amountInHandSeries.push({
+              periodKey: mKey,
+              label: `${monthNamesShort[cursorM - 1]} '${String(cursorY).slice(2)}`,
+              inrAmountInHand: Number((runningInr / 100).toFixed(2)),
+              aedAmountInHand: Number((runningAed / 100).toFixed(2)),
+            });
+            cursorM += 1;
+            if (cursorM > 12) {
+              cursorM = 1;
+              cursorY += 1;
+            }
+          }
+        }
+      }
+
       const operationalExpensesMinor =
         toMinorUnits(findBal(accountBalances, '5030')) +
         toMinorUnits(findBal(accountBalances, '5040'));
@@ -2224,6 +2413,7 @@ export function createApiRouter(): express.Router {
         period,
         year,
         month,
+        amountInHandSeries,
         balances: {
           inrTotal: fromMinorUnits(totalInrMinor),
           aedTotal: fromMinorUnits(totalAedMinor),

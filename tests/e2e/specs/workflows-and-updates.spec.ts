@@ -67,7 +67,11 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
     await page.locator('form input[type="text"]').nth(2).fill('Beneficiary Confirmation');
     // Amount equal to admin-defined 25000 INR limit is accepted (<= limit)
     await page.locator('form input[type="number"]').fill('25000');
-    const reasonSelect = page.locator('form select');
+    const streetSelect = page.getByTestId('public-street-select');
+    await expect(streetSelect).toBeVisible();
+    await streetSelect.selectOption('__other__');
+    await page.getByTestId('public-street-other-input').fill('Custom Test Lane');
+    const reasonSelect = page.locator('form select[required]');
     const firstValidReason = await reasonSelect.locator('option').nth(1).getAttribute('value');
     if (firstValidReason) {
       await reasonSelect.selectOption(firstValidReason);
@@ -199,7 +203,11 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
     await expect(page.getByText('Voice Explanation for Approval')).toHaveCount(0);
     await page.locator('form input[type="text"]').first().fill('Priority Alert Beneficiary');
     await page.locator('form input[type="number"]').fill('1000');
-    const asstReasonSelect = page.locator('form select').nth(1);
+    const memberStreetSelect = page.getByTestId('assistance-street-select');
+    await expect(memberStreetSelect).toBeVisible();
+    await memberStreetSelect.selectOption('__other__');
+    await page.getByTestId('assistance-street-other-input').fill('Member Custom Street');
+    const asstReasonSelect = page.locator('form select[required]');
     const reasonOpt = await asstReasonSelect.locator('option').nth(1).getAttribute('value');
     if (reasonOpt) {
       await asstReasonSelect.selectOption(reasonOpt);
@@ -233,8 +241,8 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
     await page.locator('form input[type="text"]').first().fill('Urgent Committee Voice Case');
     await page.locator('form input[type="number"]').fill('1500');
     // Select Urgent (emergency value)
-    await page.locator('form select').nth(1).selectOption('emergency');
-    const comReasonSelect = page.locator('form select').nth(2);
+    await page.locator('form select', { has: page.locator('option[value="emergency"]') }).selectOption('emergency');
+    const comReasonSelect = page.locator('form select[required]');
     const comReasonOpt = await comReasonSelect.locator('option').nth(1).getAttribute('value');
     if (comReasonOpt) {
       await comReasonSelect.selectOption(comReasonOpt);
@@ -472,7 +480,7 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
     await page.locator('form input[type="text"]').first().fill('E2E Upload Test');
     await page.locator('form input[type="text"]').nth(2).fill('Upload Beneficiary JPG');
     await page.locator('form input[type="number"]').fill('1200');
-    const reasonSelect = page.locator('form select');
+    const reasonSelect = page.locator('form select[required]');
     const firstValidReason = await reasonSelect.locator('option').nth(1).getAttribute('value');
     if (firstValidReason) {
       await reasonSelect.selectOption(firstValidReason);
@@ -496,7 +504,7 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
     await page.locator('form input[type="text"]').nth(2).fill('Upload Beneficiary PDF');
     await page.locator('form input[type="number"]').fill('1500');
     if (firstValidReason) {
-      await page.locator('form select').selectOption(firstValidReason);
+      await page.locator('form select[required]').selectOption(firstValidReason);
     }
     await page.locator('form input[type="file"]').setInputFiles({
       name: 'bill_receipt.pdf',
@@ -803,6 +811,20 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
               .update(assistanceApprovals)
               .set({ voiceAttachmentId: voiceAtt.id })
               .where(eq(assistanceApprovals.id, voteRej.id));
+
+            // Also seed a request-level voice explanation attachment for the full-width card toggle
+            const [reqVoiceAtt] = await db
+              .insert(attachments)
+              .values({
+                entityType: 'assistance_request',
+                entityId: reqRow.id,
+                fileName: 'request-explanation.webm',
+                mimeType: 'audio/webm',
+                sizeBytes: 10,
+                fileDataBase64: webmBase64,
+              })
+              .returning();
+            createdAttIds.push(reqVoiceAtt.id);
           }
         }
       }
@@ -909,8 +931,9 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
       await expect(pollSection.getByTestId(`poll-option-approved-REQ-E2E-RJ-${suffix}`)).toBeVisible();
       await expect(pollSection.getByTestId(`poll-option-rejected-REQ-E2E-RJ-${suffix}`)).toBeVisible();
       await expect(pollSection.locator('img[src^="data:image/png;base64,"]').first()).toBeVisible();
-      await expect(rejectedCard.getByText('Initial support comment')).toBeVisible();
-      await expect(rejectedCard.getByText('Insufficient documents')).toBeVisible();
+      // Voter names/comments must NOT be rendered inline below radio buttons; shown inside View votes modal
+      await expect(rejectedCard.getByText('Initial support comment')).toHaveCount(0);
+      await expect(rejectedCard.getByText('Insufficient documents')).toHaveCount(0);
 
       // Open WhatsApp-style "View votes" Poll Details modal & verify comments + audio recording player
       await rejectedCard.getByTestId(`view-votes-btn-REQ-E2E-RJ-${suffix}`).click();
@@ -923,10 +946,16 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
       await pollModal.getByRole('button', { name: 'Close' }).last().click();
       await expect(pollModal).toHaveCount(0);
 
-      // Recordings on card still lazy-loaded only on clicking More
+      // Request Voice Explanation panel lazy-loaded only on click, full width, request recording only
       await expect(rejectedCard.locator('audio')).toHaveCount(0);
-      await rejectedCard.getByTestId('more-recordings-btn').click();
-      await expect(rejectedCard.locator('audio')).toBeVisible({ timeout: 10_000 });
+      const voiceBtn = rejectedCard.getByTestId('more-recordings-btn');
+      await expect(voiceBtn).toContainText(/Voice Explanation for the Request \(1\)/i);
+      await voiceBtn.click();
+      const voicePanel = rejectedCard.getByTestId('lazy-recordings-panel');
+      await expect(voicePanel).toBeVisible();
+      await expect(voicePanel).toContainText('request-explanation.webm');
+      await expect(voicePanel).not.toContainText('vote-reject-note.webm');
+      await expect(voicePanel.locator('audio')).toBeVisible({ timeout: 10_000 });
 
       // Clear filter and test committee member casting and updating their vote
       await page.getByRole('button', { name: 'Clear' }).click();
@@ -990,7 +1019,11 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
         /Approved \(1\)/i,
         { timeout: 10_000 }
       );
-      await expect(openPendingCard.getByText('Initial vote approve')).toBeVisible();
+      await openPendingCard.getByTestId(`view-votes-btn-REQ-E2E-P1-${suffix}`).click();
+      await expect(page.getByTestId('whatsapp-poll-details-modal')).toContainText(
+        'Initial vote approve'
+      );
+      await page.getByTestId('whatsapp-poll-details-modal').getByRole('button', { name: 'Close' }).last().click();
 
       // Update previously cast vote from Approve -> Reject while still pending_approval
       await openPendingCard.getByTestId(`poll-option-rejected-REQ-E2E-P1-${suffix}`).click();
@@ -1004,7 +1037,11 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
       await expect(openPendingCard.getByTestId('whatsapp-votes-section')).toContainText(
         /Rejected \(1\)/i
       );
-      await expect(openPendingCard.getByText('Updated vote reject reason')).toBeVisible();
+      await openPendingCard.getByTestId(`view-votes-btn-REQ-E2E-P1-${suffix}`).click();
+      await expect(page.getByTestId('whatsapp-poll-details-modal')).toContainText(
+        'Updated vote reject reason'
+      );
+      await page.getByTestId('whatsapp-poll-details-modal').getByRole('button', { name: 'Close' }).last().click();
       expect(votePayloads).toHaveLength(2);
       expect(votePayloads[0].decision).toBe('approved');
       expect(votePayloads[1].decision).toBe('rejected');
@@ -1125,7 +1162,7 @@ test.describe('Workflows, Non-Contributor, Recipient Handover, Priority Alerts &
       await page.locator('form input[type="text"]').first().fill('E2E Track Suite');
       await page.locator('form input[type="text"]').nth(2).fill('E2E Sequence Beneficiary');
       await page.locator('form input[type="number"]').fill('900');
-      const reasonSelect = page.locator('form select');
+      const reasonSelect = page.locator('form select[required]');
       const firstValidReason = await reasonSelect.locator('option').nth(1).getAttribute('value');
       if (firstValidReason) {
         await reasonSelect.selectOption(firstValidReason);

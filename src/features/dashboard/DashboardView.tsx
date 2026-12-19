@@ -5,7 +5,7 @@ import { StatusText, formatMoney } from '../../shared/components/StatusText';
 import type { Language } from '../../shared/i18n/translations';
 import { translations } from '../../shared/i18n/translations';
 import { hasAdminRole, type RoleCode } from '../../shared/roles';
-import { FundsChart } from './FundsChart';
+import { FundsChart, type AmountInHandSeriesPoint } from './FundsChart';
 import {
   MonthlyContributionTrendsChart,
   type MonthlyTrendPoint,
@@ -31,6 +31,7 @@ interface DashboardData {
   period: DashboardPeriod;
   year: string;
   month: string;
+  amountInHandSeries?: AmountInHandSeriesPoint[];
   balances: {
     inrTotal: string;
     aedTotal: string;
@@ -502,20 +503,11 @@ export const DashboardView: React.FC<{
             {/* Funds Chart */}
             <FundsChart
               lang={lang}
+              period={data.period || period}
               periodLabel={activePeriodLabel}
-              canViewTreasury={canViewTreasury}
               inHandInr={inHandInr}
               inHandAed={inHandAed}
-              indiaBankInr={data.amountInHand?.indiaBankInr}
-              indiaCashInr={data.amountInHand?.indiaCashInr}
-              uaeCollectionAed={data.amountInHand?.uaeCollectionAed}
-              collectionsInr={inrCollection?.total || '0.00'}
-              collectionsAed={aedCollection?.total || '0.00'}
-              releasedInr={releasedInr}
-              releasedAed={releasedAed}
-              operationalExpensesInr={data.amountReleased?.operationalExpensesInr}
-              openDuesInr={data.communitySummary.openDues?.inrTotal || '0.00'}
-              openDuesAed={data.communitySummary.openDues?.aedTotal || '0.00'}
+              series={data.amountInHandSeries || []}
             />
 
             {/* Verified Contribution Trends */}

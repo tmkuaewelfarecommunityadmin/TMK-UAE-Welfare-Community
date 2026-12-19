@@ -41,10 +41,20 @@ export class DashboardDriver {
     const fundsSection = this.page.getByTestId('funds-overview-chart');
     await expect(fundsSection).toBeVisible();
     await expect(fundsSection.getByText(/Funds Overview/)).toBeVisible();
+    const inrBtn = fundsSection.getByTestId('funds-currency-inr');
+    const aedBtn = fundsSection.getByTestId('funds-currency-aed');
+    await expect(inrBtn).toHaveAttribute('aria-pressed', 'true');
     await expect(fundsSection.getByText('INR Funds')).toBeVisible();
+    await expect(fundsSection.locator('svg.recharts-surface').first()).toBeVisible({
+      timeout: 10_000,
+    });
+    await aedBtn.click();
+    await expect(aedBtn).toHaveAttribute('aria-pressed', 'true');
     await expect(fundsSection.getByText('AED Funds')).toBeVisible();
     await expect(fundsSection.locator('svg.recharts-surface').first()).toBeVisible({
       timeout: 10_000,
     });
+    await inrBtn.click();
+    await expect(inrBtn).toHaveAttribute('aria-pressed', 'true');
   }
 }

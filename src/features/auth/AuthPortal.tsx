@@ -77,7 +77,11 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const [pubReqPhone, setPubReqPhone] = useState('');
   const [benName, setBenName] = useState('');
   const [familyNameEn, setFamilyNameEn] = useState('');
+  const [streetMode, setStreetMode] = useState<'select' | 'other'>('select');
   const [streetEn, setStreetEn] = useState('');
+  const [streetOptions, setStreetOptions] = useState<
+    Array<{ id: string; nameEn: string; nameTa: string }>
+  >([]);
   const [reqAmount, setReqAmount] = useState('');
   const [reasonOptions, setReasonOptions] = useState<
     Array<{ id: string; nameEn: string; nameTa: string; status: string }>
@@ -182,16 +186,20 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   useEffect(() => {
     if (section !== 'assistance') return;
     let active = true;
-    apiFetch<{ reasons: Array<{ id: string; nameEn: string; nameTa: string; status: string }> }>(
-      '/api/public/assistance-reasons',
-      { skipAuth: true }
-    )
-      .then((res) => {
-        if (active) setReasonOptions(res.reasons || []);
-      })
-      .catch(() => {
-        // Keep empty list gracefully if offline
-      });
+    Promise.all([
+      apiFetch<{ reasons: Array<{ id: string; nameEn: string; nameTa: string; status: string }> }>(
+        '/api/public/assistance-reasons',
+        { skipAuth: true }
+      ).catch(() => ({ reasons: [] })),
+      apiFetch<{ streets: Array<{ id: string; nameEn: string; nameTa: string }> }>(
+        '/api/public/streets',
+        { skipAuth: true }
+      ).catch(() => ({ streets: [] })),
+    ]).then(([reasonRes, streetRes]) => {
+      if (!active) return;
+      setReasonOptions(reasonRes.reasons || []);
+      setStreetOptions(streetRes.streets || []);
+    });
     return () => {
       active = false;
     };
@@ -367,6 +375,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
       setPubReqPhone('');
       setBenName('');
       setFamilyNameEn('');
+      setStreetMode('select');
       setStreetEn('');
       setReqAmount('');
       setReqReasonId('');
@@ -989,15 +998,48 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    {t.streetLocation}
+                    {t.streetLabel}
                   </label>
-                  <input
-                    type="text"
-                    value={streetEn}
-                    onChange={(e) => setStreetEn(e.target.value)}
+                  <select
+                    data-testid="public-street-select"
+                    value={streetMode === 'other' ? '__other__' : streetEn}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === '__other__') {
+                        setStreetMode('other');
+                        setStreetEn('');
+                      } else {
+                        setStreetMode('select');
+                        setStreetEn(val);
+                      }
+                    }}
                     className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
-                  />
+                  >
+                    <option value="">{t.selectStreet}</option>
+                    {streetOptions.map((s) => (
+                      <option key={s.id} value={s.nameEn}>
+                        {lang === 'ta' ? `${s.nameTa} (${s.nameEn})` : `${s.nameEn} (${s.nameTa})`}
+                      </option>
+                    ))}
+                    <option value="__other__">{t.otherOption}</option>
+                  </select>
                 </div>
+                {streetMode === 'other' && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      {t.otherOption} ({t.streetLabel})
+                    </label>
+                    <input
+                      type="text"
+                      data-testid="public-street-other-input"
+                      maxLength={120}
+                      value={streetEn}
+                      onChange={(e) => setStreetEn(e.target.value)}
+                      placeholder={lang === 'ta' ? 'தெரு / பகுதி பெயர்' : 'Enter street / area'}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                )}
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                     {t.amount} (INR) *
